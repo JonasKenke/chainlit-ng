@@ -45,7 +45,7 @@ dependencies = [
     "syncer>=2.0.3,<3.0.0",
     "asyncer>=0.0.8,<0.1.0",
     "mcp>=2.0.0,<3.0.0",
-    "opentelemetry-api>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
     "nest-asyncio>=1.6.0,<2.0.0",
     "click>=8.1.3,<9.0.0",
     "tomli>=2.0.1,<3.0.0",
@@ -97,13 +97,13 @@ tests = [
     "pandas>=2.2.2,<4.0.0",
     "polars>=2.0.0,<3.0.0",
     "moto>=5.0.14,<6.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.1,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2.0.0",
 ]
 otel = [
-    "opentelemetry-api>=1.45.1,<2.0.0",
-    "opentelemetry-sdk>=1.45.1,<2.0.0",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.1,<2.0.0",
+    "opentelemetry-api>=1.45.2,<2.0.0",
+    "opentelemetry-sdk>=1.45.2,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2.0.0",
 ]
 mypy = [
     "mypy>=2.0.0,<3.0.0",
@@ -143,9 +143,67 @@ exclude = [
 path = "build.py"
 
 [tool.hatch.build.targets.sdist]
+include = [
+  "/chainlit/**/*.py",
+  "/chainlit/py.typed",
+  "/chainlit/translations/*.json",
+  "/chainlit/sample/skills/**/*.md",
+  "/tests/**/*.py",
+  "/build.py",
+  "/README.md",
+  "/pyproject.toml",
+]
+exclude = [
+  "/chainlit/**/.*",
+  "/chainlit/**/.*/**",
+  "/chainlit/**/.env*",
+  "/chainlit/**/.uploads/**",
+  "/chainlit/**/__pycache__/**",
+  "/chainlit/**/*.py[cod]",
+  "/chainlit/**/*.key",
+  "/chainlit/**/*.pem",
+  "/chainlit/**/*.crt",
+  "/chainlit/**/*.cer",
+  "/chainlit/**/*.p12",
+  "/chainlit/**/*.pfx",
+  "/chainlit/**/id_rsa",
+  "/chainlit/**/id_dsa",
+  "/chainlit/**/id_ecdsa",
+  "/chainlit/**/id_ed25519",
+  "/chainlit/sample/eval.md",
+  "/chainlit/sample/whats_new_after_2_12/**",
+  "/chainlit/**/security-audit/**",
+  "/chainlit/**/*.map",
+  "/tests/**/.*",
+  "/tests/**/.env*",
+  "/tests/**/*.key",
+  "/tests/**/*.pem",
+  "/tests/**/*.crt",
+  "/tests/**/*.cer",
+  "/tests/**/*.p12",
+  "/tests/**/*.pfx",
+  "/tests/**/*.map",
+]
 artifacts = [
-    "chainlit/frontend/dist/**/*",
-    "chainlit/copilot/dist/**/*"
+  "/chainlit/frontend/dist/**/*",
+  "/chainlit/copilot/dist/**/*",
+  "!/chainlit/**/*.map",
+  "!/chainlit/**/.*",
+  "!/chainlit/**/.*/**",
+  "!/chainlit/**/.env*",
+  "!/chainlit/**/.uploads/**",
+  "!/chainlit/**/__pycache__/**",
+  "!/chainlit/**/*.py[cod]",
+  "!/chainlit/**/*.key",
+  "!/chainlit/**/*.pem",
+  "!/chainlit/**/*.crt",
+  "!/chainlit/**/*.cer",
+  "!/chainlit/**/*.p12",
+  "!/chainlit/**/*.pfx",
+  "!/chainlit/**/id_rsa",
+  "!/chainlit/**/id_dsa",
+  "!/chainlit/**/id_ecdsa",
+  "!/chainlit/**/id_ed25519",
 ]
 
 [tool.hatch.build.targets.wheel]

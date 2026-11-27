@@ -263,6 +263,7 @@ async def test_public_skill_payload_is_sanitized(
 
     response = await api.get(f"/project/skill/share/{skill['id']}")
     assert response.status_code == 200
+    assert "no-store" in response.headers.get("cache-control", "")
     body = response.json()
     assert body["title"] == "alpha"
     assert body["description"] == "Alpha description"
@@ -277,7 +278,7 @@ async def test_public_skill_payload_is_sanitized(
         assert forbidden not in body
 
     listing = await api.get(f"/project/skill/share/{skill['id']}/versions")
-    assert listing.status_code == 200
+    assert "no-store" in listing.headers.get("cache-control", "")
     assert [item["version"] for item in listing.json()] == [2, 1]
     assert all("content" not in item for item in listing.json())
     assert all("userId" not in item for item in listing.json())
@@ -286,7 +287,7 @@ async def test_public_skill_payload_is_sanitized(
     snapshot = await api.get(
         f"/project/skill/share/{skill['id']}/versions/{head['id']}"
     )
-    assert snapshot.status_code == 200
+    assert "no-store" in snapshot.headers.get("cache-control", "")
     assert snapshot.json()["content"] == "Alpha body v2"
     assert snapshot.json()["description"] == "Alpha description"
     assert "createdBy" not in snapshot.json()
@@ -901,3 +902,29 @@ async def test_skill_share_and_add_are_rejected_without_authentication(
     stored = await data_layer.get_skill(source["id"], OWNER.id)
     assert stored is not None
     assert stored["isShared"] is False
+
+
+async def test_skill_reads_are_not_cacheable(
+    api: AsyncClient, data_layer: SQLAlchemyDataLayer
+):
+    skill = await create_skill(data_layer)
+    await share_skill(api, skill["id"], True)
+    await update_row(data_layer, skill, content="Alpha body v2")
+    head = (await data_layer.list_prompt_versions(skill["id"]))[0]
+    paths = [
+        "/project/skills",
+        "/project/skills/updates",
+        f"/project/skills/{skill['id']}",
+        f"/project/skills/{skill['id']}/export",
+        f"/project/skills/{skill['id']}/versions",
+        f"/project/skills/{skill['id']}/versions/{head['id']}",
+        f"/project/skill/share/{skill['id']}",
+        f"/project/skill/share/{skill['id']}/versions",
+        f"/project/skill/share/{skill['id']}/versions/{head['id']}",
+    ]
+
+    with acting_as(OWNER):
+        for path in paths:
+            response = await api.get(path)
+            assert response.status_code == 200, path
+            assert "no-store" in response.headers.get("cache-control", ""), path

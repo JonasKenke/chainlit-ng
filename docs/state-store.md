@@ -47,7 +47,7 @@ assert await store.get("key") == b"value"
 - atomic `set_if_absent`
 - string sets with TTLs
 - atomic integer increments
-- exclusive locks with a wait budget
+- exclusive locks with a wait budget and token-safe renewal
 - publish/subscribe channels
 
 Values and messages are bytes. Use `set_json` / `get_json` for JSON payloads.

@@ -115,7 +115,7 @@ def test_list_prompts_ok(
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
-    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
     data = response.json()
     assert isinstance(data, list)
     assert data[0]["id"] == "prompt-1"

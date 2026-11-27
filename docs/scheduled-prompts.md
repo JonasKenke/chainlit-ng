@@ -86,6 +86,15 @@ async def test_notification(result: cl.ScheduledTaskResult):
 
 Only hooks selected for a task run. Keep unconditional logging in the application logger or callback, not as an optional hook.
 
+## Lease supervision
+
+The worker renews its scheduled-task lease while callbacks run and revalidates
+ownership before `on_message` and each after-hook. A failed or lost renewal
+cancels the run and skips remaining hooks/completion writes, preventing another
+worker's claim from causing duplicate follow-up side effects. Synchronous code
+that blocks the event loop can still delay renewal; keep callbacks asynchronous
+and avoid long blocking sections.
+
 ## Recurrence and timezone
 
 The UI uses simple recurrence presets plus a custom selector for every N hours, daily, weekly, or monthly schedules. It generates the cron expression internally; direct API clients may continue sending `cron` for compatibility.

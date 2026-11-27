@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from chainlit import auth as auth_module
 from chainlit.auth import create_jwt, decode_jwt, ensure_jwt_secret
+from chainlit.auth.jwt import revoke_token
 from chainlit.server import app
 from chainlit.user import User
 
@@ -46,6 +47,15 @@ def _claims(**overrides):
 
 
 class TestDecodeJwt:
+    def test_new_tokens_are_unique_within_the_same_second(self):
+        user = User(identifier="alice")
+        first = create_jwt(user)
+        second = create_jwt(user)
+
+        assert first != second
+        assert decode_jwt(first).identifier == "alice"
+        assert decode_jwt(second).identifier == "alice"
+
     def test_round_trip_preserves_identity(self):
         token = create_jwt(User(identifier="alice", metadata={"role": "user"}))
 
@@ -143,6 +153,22 @@ class TestJwtEndpoint:
         assert "access_token=" in set_cookie
         assert "HttpOnly" in set_cookie
         assert "SameSite=lax" in set_cookie
+
+    async def test_revoked_token_cannot_be_exchanged_for_a_new_session(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(auth_module, "require_login", lambda: True)
+        token = create_jwt(User(identifier="alice"))
+        await revoke_token(token)
+        client.cookies.set("access_token", token)
+
+        assert client.get("/user").status_code == 401
+        response = client.post(
+            "/auth/jwt", headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 401
+        assert "access_token" not in response.cookies
 
 
 class TestJwtSecretConfiguration:

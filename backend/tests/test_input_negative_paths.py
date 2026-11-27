@@ -6,15 +6,12 @@ uploads, custom elements, actions, prompt-gallery CRUD and Socket.IO
 server-side session state, not the request body, scopes writes and deletes.
 """
 
-import io
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
-from starlette.datastructures import Headers
 
 import chainlit.data as data_mod
 import chainlit.socket as socket
@@ -24,7 +21,7 @@ from chainlit.context import ChainlitContext, context_var
 from chainlit.data.base import BaseDataLayer
 from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
 from chainlit.emitter import ChainlitEmitter
-from chainlit.server import app, upload_file
+from chainlit.server import app
 from chainlit.session import WebsocketSession, ws_sessions_id, ws_sessions_sid
 from chainlit.types import AskFileSpec, PageInfo, PaginatedResponse, ThreadOwner
 from chainlit.user import PersistedUser
@@ -519,18 +516,15 @@ def test_upload_persists_zero_byte_file(api, monkeypatch, tmp_path):
     assert session.files[file_id]["path"].read_bytes() == b""
 
 
-async def test_upload_without_filename_returns_400(session):
-    file = UploadFile(
-        file=io.BytesIO(b"x"),
-        filename="",
-        headers=Headers({"content-type": "text/plain"}),
+def test_upload_without_filename_returns_400(api, session):
+    response = api.post(
+        "/project/file",
+        files={"file": ("", b"x", "text/plain")},
+        params={"session_id": session.id},
     )
 
-    with pytest.raises(HTTPException) as exc_info:
-        await upload_file(USER, session.id, file)
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == "No filename for uploaded file"
+    assert response.status_code == 400
+    assert response.json()["detail"] == "No filename for uploaded file"
     assert not session.persist_file.called
 
 
@@ -602,6 +596,76 @@ def test_upload_persist_failure_does_not_consume_limit(api, session):
         params={"session_id": session.id, "ask_parent_id": "ask-1"},
     )
     assert retried.status_code == 200, retried.text
+
+
+def test_upload_reserves_limit_slot_before_parsing_body(api, session, monkeypatch):
+    from starlette.requests import Request
+
+    session.files_spec = {
+        "ask-1": AskFileSpec(
+            type="file",
+            step_id="ask-1",
+            timeout=90,
+            accept=["text/plain"],
+            max_files=1,
+            max_size_mb=2,
+        )
+    }
+    observed = {}
+    original_form = Request.form
+
+    async def form(self, *args, **kwargs):
+        observed["count"] = session.uploaded_file_counts.get("ask-1")
+        return await original_form(self, *args, **kwargs)
+
+    monkeypatch.setattr(Request, "form", form)
+
+    response = api.post(
+        "/project/file",
+        files={"file": ("first.txt", b"x", "text/plain")},
+        params={"session_id": session.id, "ask_parent_id": "ask-1"},
+    )
+
+    assert response.status_code == 200, response.text
+    # The slot must already be taken when the multipart body starts parsing,
+    # otherwise two concurrent uploads both pass the count check.
+    assert observed["count"] == 1
+
+
+def test_consecutive_asks_share_a_parent_but_not_their_upload_budget(api, session):
+    session.files_spec = {
+        "ask-parent": AskFileSpec(
+            type="file",
+            step_id="ask-first",
+            timeout=90,
+            accept=["text/plain"],
+            max_files=1,
+            max_size_mb=2,
+        )
+    }
+
+    def upload(name):
+        return api.post(
+            "/project/file",
+            files={"file": (name, b"x", "text/plain")},
+            params={"session_id": session.id, "ask_parent_id": "ask-parent"},
+        )
+
+    first = upload("first.txt")
+    assert first.status_code == 200, first.text
+
+    # A second prompt created by the same parent step (two consecutive
+    # on_chat_start asks) must start with a fresh budget.
+    session.files_spec["ask-parent"] = AskFileSpec(
+        type="file",
+        step_id="ask-second",
+        timeout=90,
+        accept=["text/plain"],
+        max_files=1,
+        max_size_mb=2,
+    )
+    second = upload("second.txt")
+    assert second.status_code == 200, second.text
 
 
 def test_upload_enforces_spontaneous_max_files(api, session, monkeypatch):

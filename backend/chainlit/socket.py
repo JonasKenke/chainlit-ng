@@ -12,6 +12,7 @@ from chainlit import otel
 from chainlit.approval import (
     ApprovalPending,
     guard_pending_approval,
+    is_thread_deleted_across_workers,
     orphan_thread_approvals,
     supersede_thread_approvals,
 )
@@ -20,6 +21,7 @@ from chainlit.auth import (
     get_token_from_cookies,
     require_login,
 )
+from chainlit.auth.jwt import decode_jwt, is_token_revoked
 from chainlit.chat_context import chat_context
 from chainlit.config import ChainlitConfig, config
 from chainlit.context import init_ws_context
@@ -34,6 +36,12 @@ from chainlit.session import (
     WebsocketSession,
     is_valid_session_id,
     is_valid_thread_id,
+)
+from chainlit.thread_execution import (
+    ThreadBusy,
+    ThreadExecutionLost,
+    ThreadExecutionUnavailable,
+    thread_execution,
 )
 from chainlit.types import (
     InputAudioChunk,
@@ -58,6 +66,9 @@ class WebSocketSessionAuth(TypedDict):
 # bound the queue of work waiting behind it and the audio callback backlog.
 _MAX_PENDING_RUNS = int(os.environ.get("CHAINLIT_MAX_PENDING_RUNS", "8") or 0)
 _MAX_AUDIO_TASKS = int(os.environ.get("CHAINLIT_MAX_AUDIO_TASKS", "4") or 0)
+_AUTH_CHECK_INTERVAL = max(
+    1.0, float(os.environ.get("CHAINLIT_SESSION_AUTH_CHECK_INTERVAL", "5") or 5)
+)
 
 
 def _session_owner_matches_user(
@@ -82,19 +93,89 @@ def restore_existing_session(
     emit_call_fn,
     environ,
     user: User | PersistedUser | None = None,
+    token: Optional[str] = None,
 ):
     """Restore a session from the sessionId provided by the client."""
     if session := WebsocketSession.get_by_id(session_id):
+        if getattr(session, "thread_deleted", False):
+            raise ConnectionRefusedError("thread deleted")
         if not _session_owner_matches_user(session, user):
             logger.error("Authorization for the session failed.")
             raise ConnectionRefusedError("authorization failed")
-
         session.restore(new_socket_id=sid)
         session.emit = emit_fn
         session.emit_call = emit_call_fn
         session.environ = environ
+        session.user = user
+        session.token = token
         return True
     return False
+
+
+async def _session_token_valid(token: Optional[str]) -> bool:
+    if not require_login():
+        return True
+    if not token:
+        return False
+    try:
+        decode_jwt(token)
+        return not await is_token_revoked(token)
+    except Exception:
+        logger.debug("Socket session token is no longer valid", exc_info=True)
+        return False
+
+
+async def _invalidate_session(session: WebsocketSession) -> None:
+    session.auth_invalid = True
+    session.to_clear = True
+    try:
+        await session.cancel_owned_tasks()
+    finally:
+        try:
+            await sio.disconnect(session.socket_id)
+        except Exception:
+            logger.debug("Unable to disconnect invalid socket session", exc_info=True)
+
+
+async def _ensure_session_authenticated(session: WebsocketSession) -> None:
+    if not await _session_token_valid(getattr(session, "token", None)):
+        await _invalidate_session(session)
+        raise ConnectionRefusedError("authentication failed")
+
+
+async def _require_authenticated_session(sid: str) -> WebsocketSession:
+    session = WebsocketSession.require(sid)
+    await _ensure_session_authenticated(session)
+    return session
+
+
+async def _watch_session_auth(session: WebsocketSession) -> None:
+    """Bound revocation/expiry propagation and cancel already-running callbacks."""
+    while WebsocketSession.get_by_id(session.id) is session:
+        await asyncio.sleep(_AUTH_CHECK_INTERVAL)
+        if WebsocketSession.get_by_id(session.id) is not session:
+            return
+        if not await _session_token_valid(session.token):
+            await _invalidate_session(session)
+            return
+
+
+def _start_auth_watchdog(session: WebsocketSession) -> None:
+    if not require_login():
+        return
+    current = getattr(session, "auth_watchdog_task", None)
+    if current is not None and not current.done():
+        return
+    task = asyncio.create_task(_watch_session_auth(session))
+    session.auth_watchdog_task = task
+
+    def clear(completed: asyncio.Task) -> None:
+        if getattr(session, "auth_watchdog_task", None) is completed:
+            session.auth_watchdog_task = None
+        if not completed.cancelled():
+            completed.exception()
+
+    task.add_done_callback(clear)
 
 
 async def persist_user_session(thread_id: str, metadata: Dict):
@@ -251,6 +332,8 @@ async def connect(sid: str, environ: WSGIEnvironment, auth: WebSocketSessionAuth
     if thread_id and not is_valid_thread_id(thread_id):
         logger.error("Invalid thread id in websocket connect.")
         raise ConnectionRefusedError("invalid thread id")
+    if thread_id and await is_thread_deleted_across_workers(thread_id):
+        raise ConnectionRefusedError("thread deleted")
 
     if require_login():
         try:
@@ -290,8 +373,17 @@ async def connect(sid: str, environ: WSGIEnvironment, auth: WebSocketSessionAuth
 
     session_id = auth["sessionId"]
     if restore_existing_session(
-        sid, session_id, emit_fn, emit_call_fn, environ, user=user
+        sid,
+        session_id,
+        emit_fn,
+        emit_call_fn,
+        environ,
+        user=user,
+        token=token,
     ):
+        restored = WebsocketSession.get_by_id(session_id)
+        if restored is not None:
+            _start_auth_watchdog(restored)
         return True
 
     user_env_string = auth.get("userEnv", None)
@@ -303,7 +395,7 @@ async def connect(sid: str, environ: WSGIEnvironment, auth: WebSocketSessionAuth
         unquote(url_encoded_chat_profile) if url_encoded_chat_profile else None
     )
 
-    WebsocketSession(
+    session = WebsocketSession(
         id=session_id,
         socket_id=sid,
         emit=emit_fn,
@@ -316,6 +408,7 @@ async def connect(sid: str, environ: WSGIEnvironment, auth: WebSocketSessionAuth
         thread_id=thread_id,
         environ=environ,
     )
+    _start_auth_watchdog(session)
 
     return True
 
@@ -336,20 +429,49 @@ async def _run_in_turn(kind: str, thread_id, coro):
 
 
 def _start_chat_start(session) -> asyncio.Task:
-    task = asyncio.create_task(
-        _run_in_turn(
-            "chat_start",
-            getattr(session, "thread_id", None),
-            config.code.on_chat_start(),
-        )
-    )
+    callback = config.code.on_chat_start()
+
+    async def run():
+        if getattr(session, "thread_deleted", False):
+            callback.close()
+            return
+        try:
+            async with thread_execution(session.thread_id):
+                await _run_in_turn("chat_start", session.thread_id, callback)
+        except (
+            ApprovalPending,
+            ThreadBusy,
+            ThreadExecutionLost,
+            ThreadExecutionUnavailable,
+        ):
+            callback.close()
+            logger.warning("Chat start callback refused", exc_info=True)
+
+    task = asyncio.create_task(run())
     session.current_task = task
+    startup_tasks = getattr(session, "startup_tasks", None)
+    if startup_tasks is None:
+        startup_tasks = set()
+        session.startup_tasks = startup_tasks
+    startup_tasks.add(task)
+
+    def clear(completed: asyncio.Task) -> None:
+        session.startup_tasks.discard(completed)
+        if session.current_task is completed:
+            session.current_task = None
+        if not completed.cancelled():
+            exc = completed.exception()
+            if exc is not None:
+                logger.error("on_chat_start callback failed: %s", exc)
+
+    task.add_done_callback(clear)
     return task
 
 
 @sio.on("connection_successful")  # pyright: ignore [reportOptionalCall]
 async def connection_successful(sid):
     context = init_ws_context(sid)
+    await _ensure_session_authenticated(context.session)
 
     await context.emitter.task_end()
     await context.emitter.clear("clear_ask")
@@ -461,6 +583,7 @@ async def connection_successful(sid):
 async def clean_session(sid):
     session = WebsocketSession.get(sid)
     if session:
+        await _ensure_session_authenticated(session)
         session.to_clear = True
 
 
@@ -484,11 +607,16 @@ async def disconnect(sid):
             await session.delete()
 
     try:
-        if config.code.on_chat_end and not session.unavailable_chat_profile:
+        if (
+            not getattr(session, "auth_invalid", False)
+            and config.code.on_chat_end
+            and not session.unavailable_chat_profile
+        ):
             await config.code.on_chat_end()
 
         if (
-            session.thread_id
+            not getattr(session, "auth_invalid", False)
+            and session.thread_id
             and session.has_first_interaction
             and not session.unavailable_chat_profile
         ):
@@ -508,6 +636,7 @@ async def disconnect(sid):
 @sio.on("stop")  # pyright: ignore [reportOptionalCall]
 async def stop(sid):
     if session := WebsocketSession.get(sid):
+        await _ensure_session_authenticated(session)
         if session.unavailable_chat_profile:
             return
         init_ws_context(session)
@@ -519,6 +648,7 @@ async def stop(sid):
         owned = {
             *getattr(session, "run_tasks", ()),
             *getattr(session, "audio_tasks", ()),
+            *getattr(session, "startup_tasks", ()),
         }
         current = getattr(session, "current_task", None)
         if current is not None:
@@ -567,9 +697,20 @@ def _start_run(session: WebsocketSession, coro) -> Optional[asyncio.Task]:
     async def _run():
         lock = getattr(session, "run_lock", None)
         if lock is None:
-            return await coro
+            lock = asyncio.Lock()
         async with lock:
-            return await coro
+            try:
+                async with thread_execution(session.thread_id):
+                    return await coro
+            except ApprovalPending:
+                coro.close()
+                logger.warning(
+                    "Refused a queued run for thread %s while an approval or question is pending.",
+                    session.thread_id,
+                )
+            except (ThreadBusy, ThreadExecutionLost, ThreadExecutionUnavailable) as exc:
+                coro.close()
+                logger.warning("Thread execution refused: %s", exc)
 
     task = asyncio.create_task(_run())
     run_tasks.add(task)
@@ -597,9 +738,19 @@ def _start_audio_task(session: WebsocketSession, coro) -> Optional[asyncio.Task]
     async def _run():
         lock = getattr(session, "audio_lock", None)
         if lock is None:
-            return await coro
+            lock = asyncio.Lock()
         async with lock:
-            return await coro
+            try:
+                async with thread_execution(session.thread_id):
+                    return await coro
+            except (
+                ApprovalPending,
+                ThreadBusy,
+                ThreadExecutionLost,
+                ThreadExecutionUnavailable,
+            ) as exc:
+                coro.close()
+                logger.warning("Audio callback refused: %s", exc)
 
     task = asyncio.create_task(_run())
     audio_tasks.add(task)
@@ -707,7 +858,9 @@ async def process_edit_message(session: WebsocketSession, payload: MessagePayloa
 @sio.on("edit_message")  # pyright: ignore [reportOptionalCall]
 async def edit_message(sid, payload: MessagePayload):
     """Handle an edited message without blocking the socket loop."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)
@@ -719,7 +872,9 @@ async def edit_message(sid, payload: MessagePayload):
 @sio.on("message_favorite")  # pyright: ignore [reportOptionalCall]
 async def message_favorite(sid, payload: MessagePayload):
     """Handle a message favorite toggle."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)
@@ -742,7 +897,10 @@ async def message_favorite(sid, payload: MessagePayload):
                 step_dict = message.to_dict()
                 break
     elif data_layer:
-        favorites = await data_layer.get_favorite_steps(session.user.id)
+        user_id = getattr(session.user, "id", None)
+        if user_id is None:
+            return
+        favorites = await data_layer.get_favorite_steps(user_id)
         for fav in favorites:
             if fav["id"] == payload_message["id"]:
                 step_dict = fav
@@ -765,7 +923,9 @@ async def message_favorite(sid, payload: MessagePayload):
 
 @sio.on("fetch_favorites")  # pyright: ignore [reportOptionalCall]
 async def fetch_favorites(sid):
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     context = init_ws_context(session)
     if session.user and config.features.favorites:
         if data_layer := get_data_layer():
@@ -776,7 +936,9 @@ async def fetch_favorites(sid):
 @sio.on("client_message")  # pyright: ignore [reportOptionalCall]
 async def message(sid, payload: MessagePayload):
     """Handle a message sent by the User."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)
@@ -796,7 +958,9 @@ async def message(sid, payload: MessagePayload):
 @sio.on("window_message")  # pyright: ignore [reportOptionalCall]
 async def window_message(sid, data):
     """Handle a message send by the host window."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)
@@ -805,15 +969,25 @@ async def window_message(sid, data):
 
     if config.code.on_window_message:
         try:
-            await config.code.on_window_message(data)
+            async with thread_execution(session.thread_id):
+                await config.code.on_window_message(data)
         except asyncio.CancelledError:
             pass
+        except (
+            ApprovalPending,
+            ThreadBusy,
+            ThreadExecutionLost,
+            ThreadExecutionUnavailable,
+        ) as exc:
+            logger.warning("Window message callback refused: %s", exc)
 
 
 @sio.on("audio_start")  # pyright: ignore [reportOptionalCall]
 async def audio_start(sid):
     """Handle audio init."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
 
@@ -821,15 +995,26 @@ async def audio_start(sid):
     config: ChainlitConfig = session.get_config()  # type: ignore
 
     if config.features.audio and config.features.audio.enabled:
-        connected = bool(await config.code.on_audio_start())
-        connection_state = "on" if connected else "off"
-        await context.emitter.update_audio_connection(connection_state)
+        try:
+            async with thread_execution(session.thread_id):
+                connected = bool(await config.code.on_audio_start())
+                connection_state = "on" if connected else "off"
+                await context.emitter.update_audio_connection(connection_state)
+        except (
+            ApprovalPending,
+            ThreadBusy,
+            ThreadExecutionLost,
+            ThreadExecutionUnavailable,
+        ) as exc:
+            logger.warning("Audio start callback refused: %s", exc)
 
 
 @sio.on("audio_chunk")
 async def audio_chunk(sid, payload: InputAudioChunkPayload):
     """Handle an audio chunk sent by the user."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
 
@@ -852,7 +1037,9 @@ async def audio_chunk(sid, payload: InputAudioChunkPayload):
 @sio.on("audio_end")
 async def audio_end(sid):
     """Handle the end of the audio stream."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
 
@@ -868,14 +1055,23 @@ async def audio_end(sid):
         if audio_tasks:
             await asyncio.gather(*list(audio_tasks), return_exceptions=True)
 
-        if not session.has_first_interaction:
-            session.has_first_interaction = True
-            await context.emitter.init_thread("audio")
+        try:
+            async with thread_execution(session.thread_id):
+                if not session.has_first_interaction:
+                    session.has_first_interaction = True
+                    await context.emitter.init_thread("audio")
 
-        config: ChainlitConfig = session.get_config()  # type: ignore
+                config: ChainlitConfig = session.get_config()  # type: ignore
 
-        if config.features.audio and config.features.audio.enabled:
-            await config.code.on_audio_end()
+                if config.features.audio and config.features.audio.enabled:
+                    await config.code.on_audio_end()
+        except (
+            ApprovalPending,
+            ThreadBusy,
+            ThreadExecutionLost,
+            ThreadExecutionUnavailable,
+        ) as exc:
+            logger.warning("Audio end callback refused: %s", exc)
 
     except asyncio.CancelledError:
         otel.mark_turn_cancelled(turn)
@@ -895,7 +1091,9 @@ async def audio_end(sid):
 @sio.on("chat_settings_change")
 async def change_settings(sid, settings: Dict[str, Any]):
     """Handle change settings submit from the UI."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)
@@ -910,7 +1108,9 @@ async def change_settings(sid, settings: Dict[str, Any]):
 @sio.on("chat_settings_edit")
 async def edit_settings(sid, settings: Dict[str, Any]):
     """Handle change settings edit from the UI (on the fly)."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     init_ws_context(session)
@@ -922,7 +1122,9 @@ async def edit_settings(sid, settings: Dict[str, Any]):
 @sio.on("mode_change")
 async def change_mode(sid, payload: Dict[str, Any]):
     """Validate and apply a mode selection made in the composer."""
-    session = WebsocketSession.require(sid)
+    session = await _require_authenticated_session(sid)
+    if getattr(session, "thread_deleted", False):
+        return
     if session.unavailable_chat_profile:
         return
     context = init_ws_context(session)

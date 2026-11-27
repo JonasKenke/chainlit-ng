@@ -1,5 +1,7 @@
 import { sep } from 'path';
 
+import { THREAD_1_ID, THREAD_2_ID, threadIdSelector } from './threadIds';
+
 const cleanupThreadHistory = () => {
   const pathItems = Cypress.spec.absolute.split(sep);
   pathItems[pathItems.length - 1] = 'thread_history.pickle';
@@ -92,17 +94,19 @@ describe('clearing all chat history', () => {
 
     cy.step('User 1 sees their own threads');
     login('user1');
-    cy.get('#thread-test1').should('contain.text', 'thread 1');
-    cy.get('#thread-test2').should('contain.text', 'thread 2');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('contain.text', 'thread 1');
+    cy.get(threadIdSelector(THREAD_2_ID)).should('contain.text', 'thread 2');
 
     cy.step('Share one of user 1 threads');
     cy.request('PUT', '/project/thread/share', {
-      threadId: 'test1',
+      threadId: THREAD_1_ID,
       isShared: true
     })
       .its('status')
       .should('eq', 200);
-    cy.request('GET', '/project/share/test1').its('status').should('eq', 200);
+    cy.request('GET', `/project/share/${THREAD_1_ID}`)
+      .its('status')
+      .should('eq', 200);
 
     cy.step('Clear all chats');
     // Logout/login switches invalidate the previous JWT and abort in-flight
@@ -110,19 +114,22 @@ describe('clearing all chat history', () => {
     // errors produced by the clear-all flow itself.
     const clearWindowStart = consoleErrors.length;
     clearAllChats();
-    cy.get('#thread-test1').should('not.exist');
-    cy.get('#thread-test2').should('not.exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('not.exist');
+    cy.get(threadIdSelector(THREAD_2_ID)).should('not.exist');
     cy.get('#thread-history').should('contain.text', 'No threads found');
 
     cy.step('Deleted threads stay deleted after reload');
     cy.reload();
     waitForThreadList();
-    cy.get('#thread-test1').should('not.exist');
-    cy.get('#thread-test2').should('not.exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('not.exist');
+    cy.get(threadIdSelector(THREAD_2_ID)).should('not.exist');
     cy.get('#thread-history').should('contain.text', 'No threads found');
 
     cy.step('Shared link of a deleted thread returns 404');
-    cy.request({ url: '/project/share/test1', failOnStatusCode: false })
+    cy.request({
+      url: `/project/share/${THREAD_1_ID}`,
+      failOnStatusCode: false
+    })
       .its('status')
       .should('eq', 404);
 

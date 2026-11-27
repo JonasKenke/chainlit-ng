@@ -41,16 +41,30 @@ class ScheduledTaskWorker:
         self.stop_event = asyncio.Event()
         self.active: set[asyncio.Task] = set()
 
-    async def _heartbeat(self, task_id: str, lease_id: str) -> None:
+    async def _heartbeat(
+        self,
+        task_id: str,
+        lease_id: str,
+        lease_lost: asyncio.Event,
+        owner: asyncio.Task,
+    ) -> None:
         while True:
             await asyncio.sleep(max(1.0, self.lease_seconds / 2))
             until = datetime.now(timezone.utc) + timedelta(seconds=self.lease_seconds)
-            renewed = await self.data_layer.renew_scheduled_task_lease(
-                task_id,
-                lease_id,
-                until.isoformat().replace("+00:00", "Z"),
-            )
+            try:
+                renewed = await self.data_layer.renew_scheduled_task_lease(
+                    task_id,
+                    lease_id,
+                    until.isoformat().replace("+00:00", "Z"),
+                )
+            except Exception:
+                logger.exception("Scheduled task %s lease renewal failed", task_id)
+                lease_lost.set()
+                owner.cancel()
+                return
             if not renewed:
+                lease_lost.set()
+                owner.cancel()
                 return
 
     async def poll_once(self) -> list[asyncio.Task]:
@@ -97,8 +111,31 @@ class ScheduledTaskWorker:
         status = "success"
         error: Optional[str] = None
         paused = False
-        heartbeat = asyncio.create_task(self._heartbeat(task["id"], lease_id))
+        lease_lost = asyncio.Event()
         current_task = asyncio.current_task()
+        if current_task is None:
+            return
+        heartbeat = asyncio.create_task(
+            self._heartbeat(task["id"], lease_id, lease_lost, current_task)
+        )
+
+        async def ensure_lease() -> None:
+            until = datetime.now(timezone.utc) + timedelta(seconds=self.lease_seconds)
+            try:
+                renewed = await self.data_layer.renew_scheduled_task_lease(
+                    task["id"],
+                    lease_id,
+                    until.isoformat().replace("+00:00", "Z"),
+                )
+            except Exception:
+                logger.exception(
+                    "Scheduled task %s lease validation failed", task["id"]
+                )
+                lease_lost.set()
+                raise asyncio.CancelledError from None
+            if not renewed:
+                lease_lost.set()
+                raise asyncio.CancelledError
 
         def cleanup(_completed_task: asyncio.Task) -> None:
             if session_id:
@@ -145,6 +182,7 @@ class ScheduledTaskWorker:
             model = task.get("model")
             if model:
                 chainlit_context.session.chat_settings["model"] = model
+            await ensure_lease()
             await self.data_layer.update_thread(
                 thread_id=thread_id,
                 user_id=task["userId"],
@@ -155,6 +193,7 @@ class ScheduledTaskWorker:
                     "chat_profile": task["chatProfile"],
                 },
             )
+            await ensure_lease()
             if config.code.on_chat_start:
                 await config.code.on_chat_start()
             if model and config.code.on_settings_update:
@@ -170,9 +209,13 @@ class ScheduledTaskWorker:
                     "chat_profile": task["chatProfile"],
                 },
             )
+            await ensure_lease()
             await message.send()
             if config.code.on_message:
                 await config.code.on_message(message)
+            await ensure_lease()
+        except asyncio.CancelledError:
+            raise
         except Exception:
             status = "failure"
             error = "Scheduled task execution failed"
@@ -208,6 +251,7 @@ class ScheduledTaskWorker:
             error=error,
         )
         for hook_name in task["afterHooks"]:
+            await ensure_lease()
             hook = config.code.scheduled_task_after_hooks.get(hook_name)
             if not hook:
                 continue

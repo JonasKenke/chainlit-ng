@@ -1,5 +1,7 @@
 import { sep } from 'path';
 
+import { THREAD_1_ID, threadIdSelector, threadPath } from './threadIds';
+
 const cleanupThreadHistory = () => {
   const pathItems = Cypress.spec.absolute.split(sep);
   pathItems[pathItems.length - 1] = 'thread_history.pickle';
@@ -16,7 +18,7 @@ const login = () => {
 };
 
 const deleteActiveThread = () => {
-  cy.get('#thread-test1').find('#thread-options').click();
+  cy.get(threadIdSelector(THREAD_1_ID)).find('#thread-options').click();
   cy.get('#delete-thread').click();
   cy.get("[role='alertdialog'] button.bg-primary").click();
 };
@@ -43,8 +45,8 @@ describe('failed deletion of the active thread', () => {
 
     login();
 
-    cy.get('#thread-test1').click();
-    cy.location('pathname').should('eq', '/thread/test1');
+    cy.get(threadIdSelector(THREAD_1_ID)).click();
+    cy.location('pathname').should('eq', threadPath(THREAD_1_ID));
     cy.get('.step').should('contain.text', 'Message 1');
 
     deleteActiveThread();
@@ -56,16 +58,16 @@ describe('failed deletion of the active thread', () => {
       'contain.text',
       'Internal Server Error'
     );
-    cy.location('pathname').should('eq', '/thread/test1');
+    cy.location('pathname').should('eq', threadPath(THREAD_1_ID));
     cy.get('#chat-input').should('exist');
     cy.get('.step').should('contain.text', 'Message 1');
-    cy.get('#thread-test1').should('exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('exist');
 
     // A retry that succeeds cleans up normally.
     deleteActiveThread();
     cy.wait('@deleteThread');
     cy.location('pathname').should('eq', '/');
-    cy.get('#thread-test1').should('not.exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('not.exist');
     cy.get('.step').should('contain.text', 'Hello, send me a message!');
   });
 });

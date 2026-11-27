@@ -103,6 +103,7 @@ export function PromptSaveDialog({
             {t('chat.promptGallery.dialog.cancel')}
           </Button>
           <Button
+            id="prompt-save"
             onClick={handleSave}
             disabled={saving || !title.trim() || !content.trim()}
           >

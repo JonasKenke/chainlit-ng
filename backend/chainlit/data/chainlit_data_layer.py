@@ -178,6 +178,7 @@ class ChainlitDataLayer(BaseDataLayer):
 
     @queue_until_user_message()
     async def create_element(self, element: "Element"):
+        await self._ensure_thread_not_deleted(element.thread_id)
         if not element.for_id:
             return
 
@@ -352,6 +353,7 @@ class ChainlitDataLayer(BaseDataLayer):
 
     @queue_until_user_message()
     async def create_step(self, step_dict: StepDict):
+        await self._ensure_thread_not_deleted(step_dict.get("threadId"))
         if step_dict.get("threadId"):
             thread_query = 'SELECT id FROM "Thread" WHERE id = $1'
             thread_results = await self.execute_query(
@@ -738,6 +740,27 @@ class ChainlitDataLayer(BaseDataLayer):
         )
 
     async def update_thread(
+        self,
+        thread_id: str,
+        name: Optional[str] = None,
+        user_id: Optional[str] = None,
+        metadata: Optional[Dict] = None,
+        tags: Optional[List[str]] = None,
+    ):
+        from chainlit.approval import (
+            ThreadDeletedError,
+            is_thread_deleted_across_workers,
+            thread_metadata_lock,
+        )
+
+        async with thread_metadata_lock(thread_id):
+            if await is_thread_deleted_across_workers(thread_id):
+                raise ThreadDeletedError(f"Thread {thread_id} has been deleted")
+            return await self._update_thread_unlocked(
+                thread_id, name, user_id, metadata, tags
+            )
+
+    async def _update_thread_unlocked(
         self,
         thread_id: str,
         name: Optional[str] = None,

@@ -378,6 +378,52 @@ async def test_persist_file_enforces_actual_bytes(tmp_path, monkeypatch):
     assert not list((tmp_path / "cap-session").glob("*"))
 
 
+@pytest.mark.asyncio
+async def test_persist_file_rejects_oversized_content_before_writing(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("chainlit.config.FILES_DIRECTORY", tmp_path)
+    session = WebsocketSession(
+        id="content-cap-session",
+        socket_id="sid-content-cap",
+        emit=AsyncMock(),
+        emit_call=AsyncMock(),
+        user_env={},
+        client_type="webapp",
+        user=None,
+    )
+
+    with pytest.raises(ValueError, match="File size too large"):
+        await session.persist_file(
+            name="x.txt", mime="text/plain", content=b"0123456789", max_bytes=5
+        )
+
+    assert not list((tmp_path / "content-cap-session").glob("*"))
+
+
+@pytest.mark.asyncio
+async def test_persist_file_streams_path_with_actual_byte_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr("chainlit.config.FILES_DIRECTORY", tmp_path)
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"0123456789")
+    session = WebsocketSession(
+        id="path-cap-session",
+        socket_id="sid-path-cap",
+        emit=AsyncMock(),
+        emit_call=AsyncMock(),
+        user_env={},
+        client_type="webapp",
+        user=None,
+    )
+
+    with pytest.raises(ValueError, match="File size too large"):
+        await session.persist_file(
+            name="x.txt", mime="text/plain", path=str(source), max_bytes=5
+        )
+
+    assert not list((tmp_path / "path-cap-session").glob("*"))
+
+
 # ---------------------------------------------------------------------------
 # Socket handshake input shaping
 # ---------------------------------------------------------------------------

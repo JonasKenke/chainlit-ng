@@ -18,6 +18,7 @@ allowBuilds:
 
 overrides:
   'braces@<3.0.3': '>=3.0.3'
+  'minimatch@>=7.0.0 <11.0.1': '11.0.1'
   'micromatch@<4.0.8': '>=4.0.8'
 
 packageConfigs:
@@ -26,12 +27,8 @@ packageConfigs:
       'vite@>=4.4.0 <4.4.12': '>=4.4.12'
       'vite@>=4.0.0 <=4.5.1': '>=4.5.2'
       # katex < 0.18.2 is affected by GHSA-238p-pmpm-9mq7 (low).
-      # rehype-katex@7 declares ^0.16.0, so stay on the latest 0.16.x and
-      # raise this override and the frontend/index.html stylesheet URL
-      # together once upstream allows 0.18.2.
-      'katex@>=0.11.0 <0.16.10': '0.16.47'
-      'katex@>=0.15.4 <0.16.10': '0.16.47'
-      'katex@>=0.10.0-beta <0.16.10': '0.16.47'
+      # rehype-katex@7 declares ^0.16.0, so keep the stylesheet URL below in step.
+      'katex@>=0.11.0 <0.18.2': '0.18.2'
       'vite@>=4.0.0 <=4.5.2': '>=4.5.3'
       'braces@<3.0.3': '>=3.0.3'
       'ws@>=8.0.0 <8.17.1': '>=8.17.1'
@@ -63,6 +60,7 @@ packageConfigs:
       'vite@>=4.4.0 <4.4.12': '>=4.4.12'
       'vite@>=4.0.0 <=4.5.1': '>=4.5.2'
       'express@<4.19.2': '>=4.19.2'
+      'glob@>=9.0.0 <=14.0.1': '14.0.2'
       'vite@>=4.0.0 <=4.5.2': '>=4.5.3'
       'tar@<6.2.1': '>=6.2.1'
       'braces@<3.0.3': '>=3.0.3'

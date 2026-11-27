@@ -6,11 +6,8 @@ remediation lands. They do not modify product code or existing tests.
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -30,17 +27,6 @@ def _session(session_id: str) -> WebsocketSession:
     session.uploaded_file_counts = {}
     session.thread_id = "thread-1"
     return session
-
-
-def _fake_upload(*, size: int = 1) -> SimpleNamespace:
-    return SimpleNamespace(
-        filename="upload.bin",
-        content_type="application/octet-stream",
-        size=size,
-        file=io.BytesIO(b"x"),
-        read=AsyncMock(return_value=b"x"),
-        close=AsyncMock(),
-    )
 
 
 @pytest.fixture
@@ -111,18 +97,18 @@ async def test_upload_route_rejects_declared_default_size_over_limit_without_lar
 ):
     session, root = upload_session
     monkeypatch.setattr(config_module.config.features, "spontaneous_file_upload", None)
-    upload = _fake_upload(size=500 * 1024 * 1024 + 1)
+    request = Mock(headers={"content-length": str(600 * 1024 * 1024)})
 
     with pytest.raises(HTTPException) as exc_info:
         await server_module.upload_file(
+            request=request,
             current_user=None,
             session_id=session.id,
-            file=cast(Any, upload),
             ask_parent_id=None,
         )
 
-    assert exc_info.value.status_code == 400
-    assert "File size too large" in exc_info.value.detail
+    assert exc_info.value.status_code == 413
+    assert "Request body too large" in exc_info.value.detail
     assert session.files == {}
     assert session.uploaded_file_counts.get(None, 0) == 0
     assert not list(root.rglob("*.bin"))
@@ -135,9 +121,9 @@ async def test_upload_route_enforces_default_file_count(upload_session, monkeypa
 
     with pytest.raises(HTTPException) as exc_info:
         await server_module.upload_file(
+            request=Mock(),
             current_user=None,
             session_id=session.id,
-            file=_fake_upload(),
             ask_parent_id=None,
         )
 

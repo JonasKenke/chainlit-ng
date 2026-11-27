@@ -38,15 +38,17 @@ describe('Zustand state', () => {
     expect(result.current).toBe(false);
   });
 
-  it('persists user environment updates', () => {
+  it('persists user environment updates for the active principal', () => {
     const store = createAppStateStore({ userEnv: { API_KEY: 'old' } });
+    store.getState().setUserEnvPrincipal('user-1');
     store.getState().setUserEnv((previous) => ({
       ...previous,
       API_KEY: 'new'
     }));
 
     expect(JSON.parse(localStorage.getItem('userEnv')!)).toEqual({
-      API_KEY: 'new'
+      principal: 'user-1',
+      values: { API_KEY: 'new' }
     });
   });
 });

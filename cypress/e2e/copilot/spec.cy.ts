@@ -44,7 +44,7 @@ describe('Copilot', { includeShadowDom: true }, () => {
     cy.contains('.step', 'Function called with: Call func!').should(
       'be.visible'
     );
-    cy.contains('.step', 'System message received: Hello World!').should(
+    cy.contains('.step', 'Received user message: Hello World!').should(
       'be.visible'
     );
   });

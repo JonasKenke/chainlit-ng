@@ -1,4 +1,3 @@
-import asyncio
 import mimetypes
 import re
 import uuid
@@ -18,10 +17,12 @@ from chainlit.approval import guard_pending_approval
 from chainlit.config import config
 from chainlit.context import ChainlitContext, HTTPSession, context, context_var
 from chainlit.data import get_data_layer
-from chainlit.element import Element, ElementDict
+from chainlit.element import ElementDict
 from chainlit.emitter import BaseChainlitEmitter
 from chainlit.logger import logger
 from chainlit.message import Message, StepDict
+from chainlit.platform_files import PlatformAttachment, download_platform_files
+from chainlit.thread_execution import queued_thread_execution
 from chainlit.types import Feedback
 from chainlit.user import PersistedUser, User
 from chainlit.user_session import user_session
@@ -157,13 +158,18 @@ async def get_user(discord_user: Union[discord.User, discord.Member]):
         "name": discord_user.name,
         "id": discord_user.id,
     }
-    user = User(identifier=USER_PREFIX + str(discord_user.name), metadata=metadata)
+    user = User(identifier=f"discord:{discord_user.id}", metadata=metadata)
 
     users_by_discord_id[discord_user.id] = user
 
     if data_layer := get_data_layer():
         try:
-            persisted_user = await data_layer.create_user(user)
+            legacy = await data_layer.get_user(f"{USER_PREFIX}{discord_user.name}")
+            if legacy and str(legacy.metadata.get("id")) == str(discord_user.id):
+                legacy.metadata = metadata
+                persisted_user = await data_layer.create_user(legacy)
+            else:
+                persisted_user = await data_layer.create_user(user)
             if persisted_user:
                 users_by_discord_id[discord_user.id] = persisted_user
         except Exception as e:
@@ -172,51 +178,18 @@ async def get_user(discord_user: Union[discord.User, discord.Member]):
     return users_by_discord_id[discord_user.id]
 
 
-async def download_discord_file(url: str):
-    async with httpx.AsyncClient() as client:
-        response = await client.get(url)
-        if response.status_code == 200:
-            return response.content
-        else:
-            return None
-
-
 async def download_discord_files(
     session: HTTPSession, attachments: List[discord.Attachment]
 ):
-    download_coros = [
-        download_discord_file(attachment.url) for attachment in attachments
-    ]
-    file_bytes_list = await asyncio.gather(*download_coros)
-    file_refs = []
-    for idx, file_bytes in enumerate(file_bytes_list):
-        if file_bytes:
-            name = attachments[idx].filename
-            mime_type = attachments[idx].content_type or "application/octet-stream"
-            file_ref = await session.persist_file(
-                name=name, mime=mime_type, content=file_bytes
-            )
-            file_refs.append(file_ref)
-
-    files_dicts = [
-        session.files[file["id"]] for file in file_refs if file["id"] in session.files
-    ]
-
-    elements = [
-        Element.from_dict(
-            {
-                "id": file["id"],
-                "name": file["name"],
-                "path": str(file["path"]),
-                "chainlitKey": file["id"],
-                "display": "inline",
-                "type": Element.infer_type_from_mime(file["type"]),
-            }
+    files = [
+        PlatformAttachment(
+            url=attachment.url,
+            name=attachment.filename,
+            mime=attachment.content_type or "application/octet-stream",
         )
-        for file in files_dicts
+        for attachment in attachments
     ]
-
-    return elements
+    return await download_platform_files(session, files)
 
 
 def clean_content(message: discord.Message):
@@ -237,6 +210,19 @@ async def process_discord_message(
     bind_thread_to_user=False,
 ):
     await guard_pending_approval(thread_id)
+    async with queued_thread_execution(thread_id):
+        await _process_discord_message_locked(
+            message, thread_id, thread_name, channel, bind_thread_to_user
+        )
+
+
+async def _process_discord_message_locked(
+    message: discord.Message,
+    thread_id: str,
+    thread_name: str,
+    channel: "MessageableChannel",
+    bind_thread_to_user=False,
+):
     user = await get_user(message.author)
 
     text = clean_content(message)

@@ -88,15 +88,23 @@ describe('Prompt Gallery', () => {
 
   it('saves a user message as prompt via bookmark icon', () => {
     submitMessage('Prompt to bookmark');
-    cy.get('.step').should('have.length.gte', 1);
+    // Wait for the echo so the message list is settled before hovering.
+    cy.contains('.step', 'Echo: Prompt to bookmark').should('be.visible');
 
     cy.get('.step').first().trigger('mouseover');
-    cy.get('[aria-label="Save prompt"]').click({ force: true });
+    // Dispatch directly: a pointer click opens the Radix tooltip, which
+    // re-renders the trigger and can detach it mid-click.
+    cy.get('[aria-label="Save prompt"]')
+      .first()
+      .trigger('click', { force: true });
 
     // Save dialog opens pre-filled with message content
     cy.get('[role="dialog"]').should('be.visible');
     cy.get('#prompt-title').type('Bookmarked Prompt');
-    cy.contains('button', 'Save').click();
+    cy.get('#prompt-save').should('not.be.disabled');
+    cy.get('#prompt-save').then(($button) => {
+      ($button[0] as HTMLButtonElement).click();
+    });
 
     cy.get('[role="dialog"]').should('not.exist');
     cy.get('#prompt-gallery-open').click();

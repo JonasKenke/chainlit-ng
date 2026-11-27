@@ -181,6 +181,8 @@ reaction_on_message_received = false
     accept = ["*/*"]
     max_files = 20
     max_size_mb = 500
+    # Aggregate cap for platform attachment downloads per message.
+    max_total_size_mb = 500
 
 [features.audio]
     # Enable audio features
@@ -380,6 +382,7 @@ class SpontaneousFileUploadFeature(BaseModel):
     accept: Optional[Union[List[str], Dict[str, List[str]]]] = None
     max_files: Optional[int] = None
     max_size_mb: Optional[int] = None
+    max_total_size_mb: Optional[int] = 500
     # Startup-only. Excluded from client-facing dumps so the server's
     # filesystem layout is not disclosed.
     directory: Optional[str] = Field(default=None, exclude=True)

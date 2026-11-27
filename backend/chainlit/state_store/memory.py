@@ -4,7 +4,7 @@ import asyncio
 import secrets
 import time
 from contextlib import AbstractAsyncContextManager
-from typing import Any, AsyncIterator, Optional, Set
+from typing import AsyncIterator, Optional, Set
 
 from chainlit.state_store.base import (
     LockNotAcquired,
@@ -40,7 +40,15 @@ class _MemoryLock(AbstractAsyncContextManager[None]):
                 raise LockNotAcquired(f"Lock {self._key!r} is held")
             await asyncio.sleep(min(0.01, remaining))
 
-    async def __aexit__(self, *exc_info: Any) -> None:
+    async def renew(self) -> bool:
+        now = time.monotonic()
+        held = self._store._locks.get(self._key)
+        if held is None or held[0] != self._token or held[1] <= now:
+            return False
+        self._store._locks[self._key] = (self._token, now + self._ttl)
+        return True
+
+    async def __aexit__(self, *exc_info):
         held = self._store._locks.get(self._key)
         if held is not None and held[0] == self._token:
             self._store._locks.pop(self._key, None)

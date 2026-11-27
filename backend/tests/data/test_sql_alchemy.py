@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from chainlit import User
+from chainlit.approval import mark_thread_deleted
 from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
 from chainlit.data.storage_clients.base import BaseStorageClient
 from chainlit.element import Text
@@ -1449,6 +1450,33 @@ async def test_create_step_cannot_move_a_step_between_threads(
         {"id": step_id},
     )
     assert rows == [{"threadId": "thread-a", "output": "original output"}]
+
+
+async def test_deleted_thread_cannot_be_recreated_by_step_persistence(
+    mock_chainlit_context, data_layer: SQLAlchemyDataLayer
+):
+    thread_id = "deleted-thread"
+    await data_layer.update_thread(thread_id, name="before delete")
+    await data_layer.delete_thread(thread_id)
+    mark_thread_deleted(thread_id)
+    step = {
+        "id": str(uuid.uuid4()),
+        "name": "post-delete",
+        "type": "user_message",
+        "threadId": thread_id,
+        "disableFeedback": False,
+        "streaming": False,
+        "output": "must not persist",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "metadata": {},
+        "generation": {},
+    }
+
+    async with mock_chainlit_context:
+        with pytest.raises(RuntimeError, match="deleted"):
+            await data_layer.create_step(step)
+
+    assert await data_layer.get_thread(thread_id) is None
 
 
 async def test_concurrent_unshare_and_rename_keep_the_thread_unshared(

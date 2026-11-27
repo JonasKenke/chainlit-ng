@@ -29,6 +29,7 @@ interface AppStateData {
   chatSettingsOpen: boolean;
   chatSettingsSidebarOpen: boolean;
   userEnv: Record<string, string>;
+  userEnvPrincipal: string | null | undefined;
 }
 
 export interface AppState extends AppStateData {
@@ -37,16 +38,56 @@ export interface AppState extends AppStateData {
   setChatSettingsOpen: (value: Update<boolean>) => void;
   setChatSettingsSidebarOpen: (value: Update<boolean>) => void;
   setUserEnv: (value: Update<Record<string, string>>) => void;
+  setUserEnvPrincipal: (principal: string | null) => void;
 }
 
 const AppStateContext = createContext<StoreApi<AppState> | null>(null);
+const USER_ENV_STORAGE_KEY = 'userEnv';
 
-function loadUserEnv(): Record<string, string> {
+function isUserEnv(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  );
+}
+
+function loadUserEnv(principal: string): Record<string, string> {
   try {
-    const stored = localStorage.getItem('userEnv');
-    return stored ? JSON.parse(stored) : {};
+    const stored = localStorage.getItem(USER_ENV_STORAGE_KEY);
+    if (!stored) return {};
+    const parsed: unknown = JSON.parse(stored);
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('principal' in parsed) ||
+      parsed.principal !== principal ||
+      !('values' in parsed) ||
+      !isUserEnv(parsed.values)
+    ) {
+      clearPersistedUserEnv();
+      return {};
+    }
+    return parsed.values;
   } catch {
+    clearPersistedUserEnv();
     return {};
+  }
+}
+
+function persistUserEnv(
+  principal: string | null | undefined,
+  userEnv: Record<string, string>
+): void {
+  if (principal === undefined || principal === null) return;
+  try {
+    localStorage.setItem(
+      USER_ENV_STORAGE_KEY,
+      JSON.stringify({ principal, values: userEnv })
+    );
+  } catch {
+    // Storage may be unavailable; the in-memory environment still works.
   }
 }
 
@@ -56,7 +97,8 @@ export function createAppStateStore(initial: Partial<AppStateData> = {}) {
     persistentCommand: initial.persistentCommand,
     chatSettingsOpen: initial.chatSettingsOpen ?? false,
     chatSettingsSidebarOpen: initial.chatSettingsSidebarOpen ?? false,
-    userEnv: initial.userEnv ?? loadUserEnv(),
+    userEnv: initial.userEnv ?? {},
+    userEnvPrincipal: initial.userEnvPrincipal,
     setAttachments: (value) =>
       set((state) => ({
         attachments:
@@ -83,8 +125,26 @@ export function createAppStateStore(initial: Partial<AppStateData> = {}) {
       set((state) => {
         const userEnv =
           typeof value === 'function' ? value(state.userEnv) : value;
-        localStorage.setItem('userEnv', JSON.stringify(userEnv));
+        persistUserEnv(state.userEnvPrincipal, userEnv);
         return { userEnv };
+      }),
+    setUserEnvPrincipal: (principal) =>
+      set((state) => {
+        if (principal === null) {
+          clearPersistedUserEnv();
+          if (
+            state.userEnvPrincipal === null &&
+            Object.keys(state.userEnv).length === 0
+          ) {
+            return state;
+          }
+          return { userEnvPrincipal: null, userEnv: {} };
+        }
+        if (state.userEnvPrincipal === principal) return state;
+        return {
+          userEnvPrincipal: principal,
+          userEnv: loadUserEnv(principal)
+        };
       })
   }));
 }
@@ -92,7 +152,7 @@ export function createAppStateStore(initial: Partial<AppStateData> = {}) {
 /** Clear persisted user API keys without requiring an AppStateProvider. */
 export function clearPersistedUserEnv(): void {
   try {
-    localStorage.removeItem('userEnv');
+    localStorage.removeItem(USER_ENV_STORAGE_KEY);
   } catch {
     // Storage may be unavailable (private mode); logout still proceeds.
   }

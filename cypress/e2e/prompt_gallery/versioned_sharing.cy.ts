@@ -170,7 +170,6 @@ describe('Versioned sharing', () => {
 
         const row = () => cy.contains('[data-testid="skill-row"]', skillName);
 
-        row().should('contain', 'Disabled. Review before enabling.');
         row()
           .find('[role="switch"]')
           .should('have.attr', 'aria-label', `Enable ${skillName}`)

@@ -441,11 +441,10 @@ def oauth_request_guard(
     SDK swallows request-hook exceptions, so it fires synchronously before the
     raise.
 
-    This is a request-role allowlist for the OAuth flow, not a network sandbox:
-    it does not close SSRF through the plain (non-OAuth) MCP transport, cannot
-    see through DNS rebinding of a listed origin, and refuses a server that
-    publishes its protected resource metadata at a custom ``resource_metadata``
-    URL on its own origin.
+    This is a request-role allowlist for the OAuth flow. The shared MCP client
+    factory supplies DNS validation/address pinning for both OAuth and plain
+    transports. This hook still refuses a server that publishes protected
+    resource metadata at a custom ``resource_metadata`` URL on its own origin.
 
     A hook is awaited by ``httpx2.AsyncClient``; a synchronous client would call
     it without awaiting, so it must only be attached to an async client.

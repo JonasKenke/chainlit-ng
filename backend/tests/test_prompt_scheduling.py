@@ -124,9 +124,10 @@ def test_schedule_crud_and_run_now(client, monkeypatch, user, task):
     layer.create_scheduled_task.side_effect = lambda value: value
     layer.get_scheduled_task.return_value = task
     layer.update_scheduled_task.side_effect = lambda value: value
-    layer.delete_scheduled_task.return_value = True
     with setup(monkeypatch, user, layer):
-        assert client.get("/project/scheduled-tasks").json()[0]["id"] == "task-1"
+        listed = client.get("/project/scheduled-tasks")
+        assert listed.headers["cache-control"] == "private, no-store"
+        assert listed.json()[0]["id"] == "task-1"
         created = client.post(
             "/project/scheduled-tasks",
             json={

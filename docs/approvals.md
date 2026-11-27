@@ -382,10 +382,18 @@ framework entry point that could start a run is refused with `ApprovalPending`:
 
 - `client_message`
 - `edit_message`
-- `audio_end`
+- `audio_start`, `audio_chunk`, and `audio_end`
 - `window_message`
-- `config.code.on_message` (covers Slack, Teams, Discord, the scheduler, and
-  direct calls)
+- `POST /project/action` and `on_chat_start`
+- `config.code.on_message` (covers Slack, Teams, Discord, and direct calls)
+
+These entry points acquire a renewable per-thread execution lease before
+checking pending state. Sessions sharing one thread therefore cannot overlap
+tool callbacks, and a second session cannot race past a newly pending approval.
+Redis-backed state stores coordinate the lease across workers. Slack, Teams,
+and Discord queue messages per conversation behind a bounded process-local
+queue before taking the same lease, so a second message waits instead of being
+dropped; cross-worker contention is still refused.
 
 The pending interaction stays pending. `stop` is the explicit cancel path. Tasks
 that an app spawns with `asyncio.create_task` are outside this guard.

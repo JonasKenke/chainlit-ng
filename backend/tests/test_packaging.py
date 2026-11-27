@@ -1,6 +1,7 @@
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -108,3 +109,65 @@ def test_wheel_excludes_local_and_sensitive_package_files(tmp_path):
             for name in package_names
             if not name.endswith("/")
         )
+
+
+def test_sdist_excludes_local_and_sensitive_package_files(tmp_path):
+    backend_copy = tmp_path / "backend"
+    backend_copy.mkdir()
+    for filename in ("pyproject.toml", "build.py", "README.md"):
+        shutil.copy2(BACKEND / filename, backend_copy / filename)
+    shutil.copytree(BACKEND / "chainlit", backend_copy / "chainlit")
+    shutil.copytree(BACKEND / "tests", backend_copy / "tests")
+
+    sentinels = {
+        "chainlit/local-notes.md": SENTINEL,
+        "chainlit/local-private.key": SENTINEL,
+        "chainlit/sample/eval.md": SENTINEL,
+        "chainlit/security-audit/report.md": SENTINEL,
+        "chainlit/frontend/dist/assets/app.js.map": SENTINEL,
+        "tests/local-notes.md": SENTINEL,
+        "tests/local-private.pem": SENTINEL,
+    }
+    for relative_path, content in sentinels.items():
+        path = backend_copy / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    distribution = tmp_path / "dist"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hatchling",
+            "build",
+            "-t",
+            "sdist",
+            "-d",
+            str(distribution),
+        ],
+        cwd=backend_copy,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    sdist = next(distribution.glob("*.tar.gz"))
+    with tarfile.open(sdist) as archive:
+        members = {
+            member.name.split("/", 1)[1]: member
+            for member in archive.getmembers()
+            if "/" in member.name and member.isfile()
+        }
+        for relative_path in sentinels:
+            assert relative_path not in members
+        for name, member in members.items():
+            if name == "tests/test_packaging.py":
+                continue
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            assert SENTINEL.encode() not in extracted.read()
+
+    assert "chainlit/__init__.py" in members
+    assert "tests/test_packaging.py" in members
+    assert "build.py" in members
+    assert "pyproject.toml" in members

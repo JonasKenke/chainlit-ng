@@ -1,6 +1,108 @@
-import { IMcp } from './types/mcp';
+import type { IMcp } from './types/mcp';
+import type { IUser } from './types/user';
 
 export const MCP_STORAGE_KEY = 'mcp_storage_key';
+const MCP_STORAGE_PREFIX = `${MCP_STORAGE_KEY}:`;
+export const ANONYMOUS_MCP_PRINCIPAL = 'anonymous';
+
+function principalFor(serverUrl: string, identity: string): string {
+  let origin = serverUrl;
+  try {
+    origin = new URL(serverUrl).origin;
+  } catch {
+    // Test clients and embedders may provide a relative endpoint.
+  }
+  return `${origin}\u0000${identity}`;
+}
+
+export function getMcpPrincipal(serverUrl: string, user: IUser): string {
+  return principalFor(serverUrl, user.id || user.identifier);
+}
+
+export function getAnonymousMcpPrincipal(serverUrl: string): string {
+  return principalFor(serverUrl, ANONYMOUS_MCP_PRINCIPAL);
+}
+
+function mcpStorageKey(principal: string): string {
+  return `${MCP_STORAGE_PREFIX}${encodeURIComponent(principal)}`;
+}
+
+export function readStoredMcps(principal: string): IMcp[] {
+  const key = mcpStorageKey(principal);
+  try {
+    const raw = localStorage.getItem(key);
+    const mcps = parseStoredMcps(raw);
+    if (raw === null) return mcps;
+
+    const sanitized = serializeStoredMcps(mcps);
+    if (sanitized === raw) return mcps;
+    if (mcps.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, sanitized);
+    }
+    return mcps;
+  } catch {
+    return [];
+  }
+}
+
+export function writeStoredMcps(principal: string, mcps: IMcp[]): void {
+  try {
+    localStorage.setItem(mcpStorageKey(principal), serializeStoredMcps(mcps));
+  } catch {
+    // Storage may be unavailable; the in-memory MCP list still works.
+  }
+}
+
+export function clearStoredMcps(principal?: string): void {
+  try {
+    if (principal) {
+      localStorage.removeItem(mcpStorageKey(principal));
+      return;
+    }
+    localStorage.removeItem(MCP_STORAGE_KEY);
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(MCP_STORAGE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Logout and auth-expiry cleanup must still proceed without storage.
+  }
+}
+
+export function clearLegacyMcpStorage(): void {
+  try {
+    localStorage.removeItem(MCP_STORAGE_KEY);
+  } catch {
+    // Ignore unavailable storage.
+  }
+}
+
+/**
+ * Move a pre-principal MCP list to one principal's scoped key.
+ *
+ * Only safe for auth-disabled deployments, where every browser is anonymous
+ * and there is no other account to attribute the entry to.
+ */
+export function migrateLegacyMcpStorage(principal: string): void {
+  try {
+    const raw = localStorage.getItem(MCP_STORAGE_KEY);
+    if (raw === null) return;
+    const key = mcpStorageKey(principal);
+    if (localStorage.getItem(key) === null) {
+      const mcps = parseStoredMcps(raw);
+      if (mcps.length > 0) {
+        localStorage.setItem(key, serializeStoredMcps(mcps));
+      }
+    }
+    localStorage.removeItem(MCP_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable; leave the legacy entry untouched.
+  }
+}
 
 const MCP_TYPES = ['sse', 'stdio', 'streamable-http'] as const;
 const USER_TYPES = ['sse', 'streamable-http'] as const;

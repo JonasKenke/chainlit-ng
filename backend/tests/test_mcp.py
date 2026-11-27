@@ -30,6 +30,7 @@ from chainlit.mcp import (
     StdioMcpConnection,
     _destination_in_allowlist,
     _destination_on_origin,
+    _DnsPinnedMcpTransport,
     make_mcp_http_client_factory,
     validate_mcp_headers,
     validate_mcp_url,
@@ -498,6 +499,33 @@ def test_validate_mcp_url_rejects_wildcards_outside_host_and_path():
             "https://allowed.example.com:443.evil.com/mcp",
             ["https://allowed.example.com/mcp"],
             True,
+        ),
+        # A query-bearing allowlist entry scopes the exact query. Entries
+        # without a query retain their legacy arbitrary-query behavior.
+        (
+            "https://api.example.com/mcp?tenant=alice",
+            ["https://api.example.com/mcp?tenant=alice"],
+            False,
+        ),
+        (
+            "https://api.example.com/mcp?tenant=bob",
+            ["https://api.example.com/mcp?tenant=alice"],
+            True,
+        ),
+        (
+            "https://api.example.com/mcp",
+            ["https://api.example.com/mcp?tenant=alice"],
+            True,
+        ),
+        (
+            "https://api.example.com/mcp?tenant=alice&scope=extra",
+            ["https://api.example.com/mcp?tenant=alice"],
+            True,
+        ),
+        (
+            "https://api.example.com/mcp?tenant=bob",
+            ["https://api.example.com/mcp"],
+            False,
         ),
     ],
 )
@@ -1560,6 +1588,9 @@ class TestMcpOAuthConnect:
         response = await client.post("/mcp", json=oauth_body(ws_session))
 
         assert response.status_code == 202
+        oauth_client = fake_sdk.clients[0]
+        assert isinstance(oauth_client.kwargs.get("transport"), _DnsPinnedMcpTransport)
+        assert len(oauth_client.event_hooks["request"]) == 1
         body = response.json()
         assert body["status"] == "authorization_required"
         assert body["url"].startswith(f"{OAUTH_SERVER}/authorize?")

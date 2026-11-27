@@ -299,13 +299,15 @@ class SQLAlchemyDataLayer(BaseDataLayer):
         metadata: Optional[Dict] = None,
         tags: Optional[List[str]] = None,
     ):
-        # Metadata is read-merged-written below. Serialize those three steps
-        # across workers (Redis) or coroutines (memory), otherwise a stale
-        # rename can restore is_shared=true after an owner unshared the thread.
-        from chainlit.state_store import get_state_store
+        from chainlit.approval import (
+            ThreadDeletedError,
+            is_thread_deleted_across_workers,
+            thread_metadata_lock,
+        )
 
-        lock = get_state_store().lock(f"thread-metadata:{thread_id}", ttl=10, wait=5)
-        async with lock:
+        async with thread_metadata_lock(thread_id):
+            if await is_thread_deleted_across_workers(thread_id):
+                raise ThreadDeletedError(f"Thread {thread_id} has been deleted")
             return await self._update_thread_unlocked(
                 thread_id,
                 name=name,
@@ -718,6 +720,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
     ###### Steps ######
     @queue_until_user_message()
     async def create_step(self, step_dict: "StepDict"):
+        await self._ensure_thread_not_deleted(step_dict.get("threadId"))
         await self.update_thread(step_dict["threadId"])
 
         if self.show_logger:
@@ -1044,6 +1047,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
 
     @queue_until_user_message()
     async def create_element(self, element: "Element"):
+        await self._ensure_thread_not_deleted(element.thread_id)
         if self.show_logger:
             logger.info(f"SQLAlchemy: create_element, element_id = {element.id}")
 

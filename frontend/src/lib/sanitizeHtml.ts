@@ -10,6 +10,9 @@ import { visit } from 'unist-util-visit';
  * to the embedding document, so they are blocked while style attributes remain.
  */
 const BLOCKED_TAGS: Record<string, true> = {
+  animate: true,
+  animatemotion: true,
+  animatetransform: true,
   base: true,
   button: true,
   embed: true,
@@ -22,6 +25,7 @@ const BLOCKED_TAGS: Record<string, true> = {
   option: true,
   script: true,
   select: true,
+  set: true,
   style: true,
   textarea: true
 };
@@ -54,7 +58,7 @@ export function sanitizeRawHtml() {
     visit(tree, 'element', (node: Element, index, parent) => {
       if (!parent || index === undefined) return;
 
-      if (Object.hasOwn(BLOCKED_TAGS, node.tagName)) {
+      if (Object.hasOwn(BLOCKED_TAGS, node.tagName.toLowerCase())) {
         parent.children.splice(index, 1);
         return index;
       }

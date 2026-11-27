@@ -27,7 +27,6 @@ from fastapi import (
     Query,
     Request,
     Response,
-    UploadFile,
     status,
 )
 from fastapi.exceptions import RequestValidationError
@@ -35,7 +34,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import ValidationError
-from starlette.datastructures import URL
+from starlette.datastructures import URL, Headers, UploadFile as StarletteUploadFile
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import Receive, Scope, Send
 from typing_extensions import Annotated
@@ -47,12 +46,15 @@ from chainlit.approval import (
     ApprovalInvalidArguments,
     ApprovalNotPending,
     ApprovalStatus,
+    clear_persisted_thread_deleted,
     clear_thread_deleted,
     live_interaction_ids,
     managed_thread_ids_for,
     mark_thread_deleted,
+    persist_thread_deleted,
     shared_managed_thread_ids,
     supersede_thread_approvals,
+    thread_metadata_lock,
     transition,
 )
 from chainlit.auth import (
@@ -529,6 +531,99 @@ app.add_middleware(
 )
 
 
+_DEFAULT_MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
+_MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024
+
+
+class _BodyTooLarge(HTTPException):
+    def __init__(self) -> None:
+        super().__init__(status_code=413, detail="Request body too large")
+
+
+def _max_request_body_bytes() -> int:
+    raw = os.environ.get(
+        "CHAINLIT_MAX_REQUEST_BODY_BYTES", str(_DEFAULT_MAX_REQUEST_BODY_BYTES)
+    )
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return _DEFAULT_MAX_REQUEST_BODY_BYTES
+
+
+def _bounded_receive(receive: Receive, max_bytes: int) -> Receive:
+    """Count streamed body bytes and reject before an extra chunk is delivered."""
+    received = 0
+
+    async def limited_receive() -> Dict[str, Any]:
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > max_bytes:
+                raise _BodyTooLarge
+        return dict(message)
+
+    return limited_receive
+
+
+class RequestBodyLimitMiddleware:
+    """Bound request bodies before FastAPI buffers or decodes them."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        is_upload = (
+            scope.get("method") == "POST"
+            and str(scope.get("path") or "").rstrip("/").endswith("/project/file")
+            and media_type == "multipart/form-data"
+        )
+        if is_upload:
+            # The upload handler authenticates first and applies the configured
+            # per-file limit plus multipart overhead to this route only.
+            await self.app(scope, receive, send)
+            return
+
+        max_bytes = _max_request_body_bytes()
+        content_length = headers.get("content-length")
+        if content_length:
+            try:
+                declared = int(content_length)
+            except ValueError:
+                declared = 0
+            if declared > max_bytes:
+                await JSONResponse(
+                    {"detail": "Request body too large"}, status_code=413
+                )(scope, receive, send)
+                return
+
+        response_started = False
+
+        async def limited_send(message: Dict[str, Any]) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _bounded_receive(receive, max_bytes), limited_send)
+        except _BodyTooLarge:
+            if response_started:
+                raise
+            await JSONResponse({"detail": "Request body too large"}, status_code=413)(
+                scope, receive, send
+            )
+
+
+app.add_middleware(RequestBodyLimitMiddleware)
+
+
 class SafariWebSocketsCompatibleGZipMiddleware(GZipMiddleware):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -545,7 +640,25 @@ app.add_middleware(SafariWebSocketsCompatibleGZipMiddleware)
 app.add_middleware(RequestContextMiddleware)
 
 # config.run.root_path is only set when started with --root-path. Not on submounts.
-router = APIRouter(prefix=config.run.root_path)
+_CSRF_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_CSRF_EXEMPT_SUFFIXES = (
+    "/slack/events",
+    "/teams/events",
+    "/auth/oauth/azure-ad-hybrid/callback",
+)
+
+
+async def _csrf_guard(request: Request) -> None:
+    """Require a trusted Origin for every state-changing browser route."""
+    if request.method not in _CSRF_METHODS:
+        return
+    path = request.url.path.rstrip("/") or "/"
+    if path.endswith(_CSRF_EXEMPT_SUFFIXES):
+        return
+    _require_same_origin(request)
+
+
+router = APIRouter(prefix=config.run.root_path, dependencies=[Depends(_csrf_guard)])
 
 
 def _resolve_static_file(base_path: Path, filename: str) -> Path:
@@ -973,17 +1086,18 @@ async def _authenticate_user(
             detail="credentialssignin",
         )
 
-    # If a data layer is defined, attempt to persist user.
+    # Resolve provider collisions and persist the identity under one
+    # cross-worker lock. Never mint a JWT for an unresolved shared identifier.
     if data_layer := get_data_layer():
-        from chainlit.auth import resolve_provider_identity
+        from chainlit.auth import persist_user_identity
 
-        user = await resolve_provider_identity(user, data_layer)
         try:
-            await data_layer.create_user(user)
+            user = await persist_user_identity(user, data_layer)
         except Exception as e:
-            # Catch and log exceptions during user creation.
-            # TODO: Make this catch only specific errors and allow others to propagate.
-            logger.error(f"Error creating user: {e}")
+            logger.error("Error persisting authenticated user: %s", e)
+            raise HTTPException(
+                status_code=503, detail="Authentication unavailable"
+            ) from e
 
     access_token = create_jwt(user)
 
@@ -1118,6 +1232,8 @@ async def jwt_auth(request: Request):
     """Login a user using a valid jwt."""
     from jwt import InvalidTokenError
 
+    from chainlit.auth.jwt import is_token_revoked
+
     _require_same_origin(request)
 
     auth_header: Optional[str] = request.headers.get("Authorization")
@@ -1138,6 +1254,8 @@ async def jwt_auth(request: Request):
         )
 
     try:
+        if await is_token_revoked(token):
+            raise HTTPException(status_code=401, detail="Invalid token")
         user = decode_jwt(token)
         return await _authenticate_user(request, user)
     except InvalidTokenError:
@@ -1656,7 +1774,7 @@ def _thread_grants_active(data_layer: Optional[BaseDataLayer]) -> bool:
     )
 
 
-def _no_store(response: JSONResponse) -> JSONResponse:
+def _no_store(response: Response) -> Response:
     """Caller-varying thread responses must never be cached by a shared cache."""
     response.headers["Cache-Control"] = "private, no-store"
     return response
@@ -2376,7 +2494,7 @@ async def list_scheduled_tasks(current_user: UserParam):
         tasks = await data_layer.list_scheduled_tasks(user_id)
     except NotImplementedError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
-    return JSONResponse(content=tasks)
+    return _no_store(JSONResponse(content=tasks))
 
 
 @router.post("/project/scheduled-tasks")
@@ -2612,7 +2730,7 @@ async def list_prompts(
     prompts = await _dl_prompt(
         data_layer.list_prompts(await _get_user_id(current_user, data_layer))
     )
-    return JSONResponse(content=prompts)
+    return _no_store(JSONResponse(content=prompts))
 
 
 @router.post("/project/prompts")
@@ -2775,7 +2893,7 @@ async def get_shared_prompt(
     }
     if "authorLabel" in prompt:
         content["authorLabel"] = prompt.get("authorLabel")
-    return JSONResponse(content=content)
+    return _no_store(JSONResponse(content=content))
 
 
 @router.get("/project/prompt/share/{prompt_id}/versions")
@@ -2795,8 +2913,12 @@ async def get_shared_prompt_versions(
     versions = await _dl_prompt(data_layer.list_prompt_versions(prompt_id))
     visible = public_versions(prompt, versions)
     ordered = sorted(visible, key=lambda version: int(version["version"]), reverse=True)
-    return JSONResponse(
-        content=[public_version(version, include_author=False) for version in ordered]
+    return _no_store(
+        JSONResponse(
+            content=[
+                public_version(version, include_author=False) for version in ordered
+            ]
+        )
     )
 
 
@@ -2820,7 +2942,9 @@ async def get_shared_prompt_version(
     version = await _dl_prompt(data_layer.get_prompt_version(prompt_id, version_id))
     if not version:
         raise HTTPException(status_code=404, detail="Prompt version not found")
-    return JSONResponse(content=public_version(version, include_author=False))
+    return _no_store(
+        JSONResponse(content=public_version(version, include_author=False))
+    )
 
 
 async def _prompt_for_reader(
@@ -2951,7 +3075,7 @@ async def list_prompt_updates(
         raise HTTPException(status_code=400, detail="Data persistence is not enabled")
     user_id = await _get_user_id(current_user, data_layer)
     updates = await _dl_prompt(data_layer.list_prompt_updates(user_id))
-    return JSONResponse(content=updates)
+    return _no_store(JSONResponse(content=updates))
 
 
 @router.post("/project/prompts/updates/ack")
@@ -2995,7 +3119,7 @@ async def list_prompt_versions(
     projected = [
         public_version(version, include_author=is_owner) for version in versions
     ]
-    return JSONResponse(content=projected)
+    return _no_store(JSONResponse(content=projected))
 
 
 @router.get("/project/prompts/{prompt_id}/versions/{version_id}")
@@ -3020,7 +3144,9 @@ async def get_prompt_version(
     version = await _dl_prompt(data_layer.get_prompt_version(prompt_id, version_id))
     if not version:
         raise HTTPException(status_code=404, detail="Prompt version not found")
-    return JSONResponse(content=public_version(version, include_author=is_owner))
+    return _no_store(
+        JSONResponse(content=public_version(version, include_author=is_owner))
+    )
 
 
 @router.get("/project/prompts/{prompt_id}/diff")
@@ -3096,22 +3222,24 @@ async def prompt_diff(
         rows, truncated = build_diff(old_text, target["content"])
     except PromptDiffTooLarge as exc:
         raise _prompt_error(413, "diff_too_large", str(exc)) from exc
-    return JSONResponse(
-        content={
-            "promptId": prompt_id,
-            "from": from_,
-            "to": to,
-            "fromVersionId": from_version_id,
-            "toVersionId": target["id"],
-            "fromVersion": from_version,
-            "toVersion": target["version"],
-            "fromContentHash": from_hash,
-            "toContentHash": target["contentHash"],
-            "rows": rows,
-            "truncated": truncated,
-            "maxRows": MAX_DIFF_ROWS,
-            "maxBytes": MAX_DIFF_BYTES,
-        }
+    return _no_store(
+        JSONResponse(
+            content={
+                "promptId": prompt_id,
+                "from": from_,
+                "to": to,
+                "fromVersionId": from_version_id,
+                "toVersionId": target["id"],
+                "fromVersion": from_version,
+                "toVersion": target["version"],
+                "fromContentHash": from_hash,
+                "toContentHash": target["contentHash"],
+                "rows": rows,
+                "truncated": truncated,
+                "maxRows": MAX_DIFF_ROWS,
+                "maxBytes": MAX_DIFF_BYTES,
+            }
+        )
     )
 
 
@@ -3240,7 +3368,9 @@ async def detach_prompt(
 
 # ---- Per-user skills endpoints (router registered only when the flag is on) ----
 
-skills_router = APIRouter(prefix=config.run.root_path)
+skills_router = APIRouter(
+    prefix=config.run.root_path, dependencies=[Depends(_csrf_guard)]
+)
 
 
 def _skills_data_layer() -> BaseDataLayer:
@@ -3442,7 +3572,7 @@ async def list_user_skills(
     data_layer = _skills_data_layer()
     user_id = await _get_user_id(current_user, data_layer)
     skills = await _dl_skill(data_layer.list_skills(user_id))
-    return JSONResponse(content=skills)
+    return _no_store(JSONResponse(content=skills))
 
 
 @skills_router.post("/project/skills")
@@ -3544,7 +3674,7 @@ async def list_skill_updates(
     _require_skill_sharing(data_layer)
     user_id = await _get_user_id(current_user, data_layer)
     updates = await _dl_skill(data_layer.list_skill_updates(user_id))
-    return JSONResponse(content=updates)
+    return _no_store(JSONResponse(content=updates))
 
 
 @skills_router.get("/project/skills/{skill_id}")
@@ -3559,7 +3689,7 @@ async def get_user_skill(
     skill = await _dl_skill(data_layer.get_skill(skill_id, user_id))
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
-    return JSONResponse(content=skill)
+    return _no_store(JSONResponse(content=skill))
 
 
 @skills_router.get("/project/skills/{skill_id}/export")
@@ -3577,13 +3707,15 @@ async def export_user_skill(
     markdown = _skill_markdown(
         skill["title"], skill.get("description", ""), skill["content"]
     )
-    return Response(
-        content=markdown,
-        media_type="text/markdown",
-        headers={
-            "Content-Disposition": f'attachment; filename="{skill["title"]}.md"',
-            "X-Skill-Content-Hash": skill_content_hash(markdown),
-        },
+    return _no_store(
+        Response(
+            content=markdown,
+            media_type="text/markdown",
+            headers={
+                "Content-Disposition": f'attachment; filename="{skill["title"]}.md"',
+                "X-Skill-Content-Hash": skill_content_hash(markdown),
+            },
+        )
     )
 
 
@@ -3756,19 +3888,25 @@ async def get_shared_skill(
     head = latest_head(versions)
 
     # Public projection only: no userId, createdBy, enabled or import label.
-    return JSONResponse(
-        content={
-            "id": skill["id"],
-            "title": skill["title"],
-            "description": skill.get("description", ""),
-            "content": skill["content"],
-            "version": int(head["version"]) if head else int(skill.get("version") or 1),
-            "currentVersionId": head["id"] if head else None,
-            "contentHash": head["contentHash"] if head else skill.get("contentHash"),
-            "updatedAt": skill["updatedAt"],
-            "sharedAt": skill.get("sharedAt"),
-            "authorLabel": skill.get("authorLabel", "Chainlit NG user"),
-        }
+    return _no_store(
+        JSONResponse(
+            content={
+                "id": skill["id"],
+                "title": skill["title"],
+                "description": skill.get("description", ""),
+                "content": skill["content"],
+                "version": int(head["version"])
+                if head
+                else int(skill.get("version") or 1),
+                "currentVersionId": head["id"] if head else None,
+                "contentHash": head["contentHash"]
+                if head
+                else skill.get("contentHash"),
+                "updatedAt": skill["updatedAt"],
+                "sharedAt": skill.get("sharedAt"),
+                "authorLabel": skill.get("authorLabel", "Chainlit NG user"),
+            }
+        )
     )
 
 
@@ -3787,8 +3925,12 @@ async def get_shared_skill_versions(
         key=lambda version: int(version["version"]),
         reverse=True,
     )
-    return JSONResponse(
-        content=[public_version(version, include_author=False) for version in ordered]
+    return _no_store(
+        JSONResponse(
+            content=[
+                public_version(version, include_author=False) for version in ordered
+            ]
+        )
     )
 
 
@@ -3810,7 +3952,9 @@ async def get_shared_skill_version(
     version = await _dl_skill(data_layer.get_prompt_version(skill_id, version_id))
     if not version:
         raise HTTPException(status_code=404, detail="Skill version not found")
-    return JSONResponse(content=public_version(version, include_author=False))
+    return _no_store(
+        JSONResponse(content=public_version(version, include_author=False))
+    )
 
 
 @skills_router.post("/project/skill/share/{skill_id}/add")
@@ -4080,8 +4224,12 @@ async def list_skill_versions(
     ordered = sorted(
         versions, key=lambda version: int(version["version"]), reverse=True
     )
-    return JSONResponse(
-        content=[public_version(version, include_author=True) for version in ordered]
+    return _no_store(
+        JSONResponse(
+            content=[
+                public_version(version, include_author=True) for version in ordered
+            ]
+        )
     )
 
 
@@ -4102,7 +4250,7 @@ async def get_skill_version(
     version = await _dl_skill(data_layer.get_prompt_version(skill_id, version_id))
     if not version:
         raise HTTPException(status_code=404, detail="Skill version not found")
-    return JSONResponse(content=public_version(version, include_author=True))
+    return _no_store(JSONResponse(content=public_version(version, include_author=True)))
 
 
 @router.get("/project/thread/{thread_id}/element/{element_id}")
@@ -4358,13 +4506,24 @@ async def delete_thread(
 
     await is_thread_author(current_user.identifier, thread_id)
 
-    await supersede_thread_approvals(thread_id)
-    mark_thread_deleted(thread_id)
     try:
-        await data_layer.delete_thread(thread_id)
-    except Exception:
-        clear_thread_deleted(thread_id)
-        raise
+        async with thread_metadata_lock(thread_id):
+            await supersede_thread_approvals(thread_id)
+            mark_thread_deleted(thread_id)
+            try:
+                await persist_thread_deleted(thread_id)
+                await data_layer.delete_thread(thread_id)
+            except Exception:
+                clear_thread_deleted(thread_id)
+                await clear_persisted_thread_deleted(thread_id)
+                raise
+    except LockNotAcquired as exc:
+        raise HTTPException(status_code=409, detail="Thread is busy; retry") from exc
+
+    from chainlit.session import WebsocketSession
+
+    for session in WebsocketSession.sessions_for_thread(thread_id):
+        await session.invalidate_thread()
     return JSONResponse(content={"success": True})
 
 
@@ -4491,26 +4650,76 @@ async def delete_user_threads(current_user: UserParam):
     start = time.perf_counter()
 
     async with _mutation_lock("thread-grants:bulk-delete", "Thread grants"):
+        from chainlit.session import WebsocketSession
+        from chainlit.types import Pagination, ThreadFilter
+
         pending_thread_ids = managed_thread_ids_for(
             identifier
         ) | await shared_managed_thread_ids(identifier)
-        for thread_id in pending_thread_ids:
+        thread_ids = set(pending_thread_ids)
+        try:
+            cursor: Optional[str] = None
+            while True:
+                page = await data_layer.list_threads(
+                    Pagination(first=100, cursor=cursor),
+                    ThreadFilter(userId=user_id),
+                )
+                for item in page.data:
+                    owner = await data_layer.get_thread_owner(item["id"])
+                    if owner is not None and str(owner.user_id) == str(user_id):
+                        thread_ids.add(item["id"])
+                if not page.pageInfo.hasNextPage or not page.pageInfo.endCursor:
+                    break
+                cursor = page.pageInfo.endCursor
+        except (AttributeError, NotImplementedError):
+            # Legacy custom layers may implement bulk deletion without the
+            # enumeration API. Managed approvals and live sessions still get
+            # tombstones; the layer remains responsible for its own ownership.
+            logger.debug(
+                "Thread enumeration unavailable for bulk deletion", exc_info=True
+            )
+
+        # Invalidate even a just-created thread that has no persisted row yet.
+        session_thread_ids = {
+            session.thread_id
+            for session in WebsocketSession.sessions_for_user(identifier)
+            if session.thread_id
+        }
+        for thread_id in thread_ids:
             await supersede_thread_approvals(thread_id)
             mark_thread_deleted(thread_id)
         try:
+            for thread_id in thread_ids:
+                await persist_thread_deleted(thread_id)
             deleted = await data_layer.delete_all_threads(user_id)
         except NotImplementedError as exc:
-            for thread_id in pending_thread_ids:
+            for thread_id in thread_ids:
                 clear_thread_deleted(thread_id)
+                await clear_persisted_thread_deleted(thread_id)
             raise HTTPException(
                 status_code=501,
                 detail=str(exc)
                 or "Bulk thread deletion is not supported by this data layer",
             ) from exc
         except Exception:
-            for thread_id in pending_thread_ids:
+            for thread_id in thread_ids:
                 clear_thread_deleted(thread_id)
+                await clear_persisted_thread_deleted(thread_id)
             raise
+
+        sessions = {
+            id(session): session
+            for thread_id in thread_ids | session_thread_ids
+            for session in WebsocketSession.sessions_for_thread(thread_id)
+        }
+        for session in sessions.values():
+            try:
+                await session.invalidate_thread()
+            except Exception:
+                logger.warning(
+                    "Unable to invalidate socket session for deleted thread",
+                    exc_info=True,
+                )
 
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
         logger.info(
@@ -4733,7 +4942,14 @@ async def call_action(
     """Run an action."""
 
     from chainlit.action import Action
+    from chainlit.approval import ApprovalPending
     from chainlit.context import init_ws_context
+    from chainlit.thread_execution import (
+        ThreadBusy,
+        ThreadExecutionLost,
+        ThreadExecutionUnavailable,
+        thread_execution,
+    )
 
     session = _get_ws_session(payload.sessionId)
     context = init_ws_context(session)
@@ -4744,6 +4960,9 @@ async def call_action(
         current_user,
         detail="You are not authorized to upload files for this session",
     )
+
+    if getattr(session, "thread_deleted", False):
+        raise HTTPException(status_code=409, detail="Thread not found")
 
     if session.unavailable_chat_profile:
         raise HTTPException(
@@ -4758,11 +4977,16 @@ async def call_action(
 
     callback = config.code.action_callbacks.get(action.name)
     if callback:
-        if not context.session.has_first_interaction:
-            context.session.has_first_interaction = True
-            asyncio.create_task(context.emitter.init_thread(action.name))
-
-        response = await callback(action)
+        try:
+            async with thread_execution(session.thread_id):
+                if not context.session.has_first_interaction:
+                    context.session.has_first_interaction = True
+                    await context.emitter.init_thread(action.name)
+                response = await callback(action)
+        except (ApprovalPending, ThreadBusy, ThreadExecutionLost) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ThreadExecutionUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
     else:
         raise HTTPException(
             status_code=404,
@@ -5219,10 +5443,13 @@ async def _connect_mcp(
             exit_stack = AsyncExitStack()
             try:
                 try:
+                    oauth_client_factory = make_mcp_http_client_factory(
+                        on_blocked=lambda exc: _record_transport_blocked(str(exc)),
+                        request_hooks=[oauth_guard],
+                    )
                     http_client = await exit_stack.enter_async_context(
-                        httpx2.AsyncClient(
+                        oauth_client_factory(
                             auth=MarkedOAuthAuth(oauth_flow.provider),
-                            event_hooks={"request": [oauth_guard]},
                             timeout=httpx2.Timeout(30, read=300),
                         )
                     )
@@ -5993,11 +6220,27 @@ async def read_mcp_resource(
     return JSONResponse(content={"element": element.to_dict()})
 
 
-@router.post("/project/file")
+@router.post(
+    "/project/file",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {"file": {"type": "string", "format": "binary"}},
+                    }
+                }
+            },
+        }
+    },
+)
 async def upload_file(
+    request: Request,
     current_user: UserParam,
     session_id: str,
-    file: UploadFile,
     ask_parent_id: Optional[str] = None,
 ):
     """Upload a file to the session files directory."""
@@ -6018,9 +6261,66 @@ async def upload_file(
         detail="You are not authorized to upload files for this session",
     )
 
-    session.files_dir.mkdir(exist_ok=True)
+    spec: AskFileSpec = session.files_spec.get(ask_parent_id, None)
+    if not spec and ask_parent_id:
+        raise HTTPException(
+            status_code=404,
+            detail="Parent message not found",
+        )
 
+    spontaneous = config.features.spontaneous_file_upload
+    if not spec and spontaneous is not None and not spontaneous.enabled:
+        raise HTTPException(status_code=400, detail="File upload is not enabled")
+
+    max_files = get_max_upload_files(spec)
+    # Consecutive ask prompts can share a parent step (for example two
+    # on_chat_start prompts). Budget each prompt by its own step id so the
+    # second prompt does not inherit the first prompt's used slots.
+    upload_key = spec.step_id if spec is not None else ask_parent_id
+    uploaded = session.uploaded_file_counts.get(upload_key, 0)
+    if max_files is not None and uploaded >= max_files:
+        raise HTTPException(
+            status_code=400,
+            detail="File upload limit reached",
+        )
+
+    max_bytes = get_max_upload_size_bytes(spec)
+    body_limit = (
+        max_bytes + _MULTIPART_OVERHEAD_BYTES if max_bytes is not None else None
+    )
+    if body_limit is not None:
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                declared = int(content_length)
+            except ValueError:
+                declared = 0
+            if declared > body_limit:
+                raise _BodyTooLarge
+
+    # FastAPI otherwise calls request.form() before solving current_user. Parse
+    # manually only after authentication, session ownership, and count checks,
+    # and bound chunked bodies while Starlette is still spooling them.
+    limited_request = (
+        Request(
+            request.scope,
+            receive=_bounded_receive(request.receive, body_limit),
+        )
+        if body_limit is not None
+        else request
+    )
+    # Reserve the slot without an intervening await so concurrent uploads
+    # cannot race past max_files; failed parses/validations release it below.
+    session.uploaded_file_counts[upload_key] = uploaded + 1
+    reserved = True
+    form = None
     try:
+        form = await limited_request.form(max_files=max_files or 1000)
+        file = form.get("file")
+        if file is None:
+            raise HTTPException(status_code=400, detail="No file uploaded")
+        if not isinstance(file, StarletteUploadFile):
+            raise HTTPException(status_code=400, detail="No filename for uploaded file")
         if not file.filename:
             raise HTTPException(
                 status_code=400,
@@ -6033,32 +6333,14 @@ async def upload_file(
                 detail="No content type for uploaded file",
             )
 
-        spec: AskFileSpec = session.files_spec.get(ask_parent_id, None)
-        if not spec and ask_parent_id:
-            raise HTTPException(
-                status_code=404,
-                detail="Parent message not found",
-            )
-
-        # Validate before reading so an oversized upload is never buffered in memory.
         try:
             validate_file_upload(file, spec=spec)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
-        max_files = get_max_upload_files(spec)
-        uploaded = session.uploaded_file_counts.get(ask_parent_id, 0)
-        if max_files is not None and uploaded >= max_files:
-            raise HTTPException(
-                status_code=400,
-                detail="File upload limit reached",
-            )
+        session.files_dir.mkdir(exist_ok=True)
 
-        # Reserve the slot before awaiting so concurrent uploads cannot race past
-        # the limit; rejected MIME/size uploads never reach this point.
-        session.uploaded_file_counts[ask_parent_id] = uploaded + 1
         try:
-            max_bytes = get_max_upload_size_bytes(spec)
             if file.size is None or file.size > _UPLOAD_STREAM_THRESHOLD:
                 # Large or unknown-size bodies are streamed with a hard byte
                 # cap instead of being materialized with read().
@@ -6077,15 +6359,16 @@ async def upload_file(
                     name=file.filename, content=content, mime=file.content_type
                 )
         except ValueError as e:
-            session.uploaded_file_counts[ask_parent_id] -= 1
             raise HTTPException(status_code=400, detail=str(e)) from None
-        except BaseException:
-            session.uploaded_file_counts[ask_parent_id] -= 1
-            raise
 
-        return JSONResponse(content=file_response)
+        response = JSONResponse(content=file_response)
+        reserved = False
+        return response
     finally:
-        await file.close()
+        if form is not None:
+            await form.close()
+        if reserved:
+            session.uploaded_file_counts[upload_key] -= 1
 
 
 # Bodies above this size are streamed to disk instead of being read into one
@@ -6122,7 +6405,7 @@ def get_max_upload_size_bytes(spec: Optional[AskFileSpec]) -> Optional[int]:
     return int(max_size_mb * 1024 * 1024)
 
 
-def validate_file_upload(file: UploadFile, spec: Optional[AskFileSpec] = None):
+def validate_file_upload(file: StarletteUploadFile, spec: Optional[AskFileSpec] = None):
     """Validate the file upload as configured in config.features.spontaneous_file_upload or by AskFileSpec
     for a specific message.
 
@@ -6140,7 +6423,7 @@ def validate_file_upload(file: UploadFile, spec: Optional[AskFileSpec] = None):
     validate_file_size(file, spec)
 
 
-def validate_file_mime_type(file: UploadFile, spec: Optional[AskFileSpec]):
+def validate_file_mime_type(file: StarletteUploadFile, spec: Optional[AskFileSpec]):
     """Validate the file mime type as configured in config.features.spontaneous_file_upload.
     Args:
         file (UploadFile): The file to validate.
@@ -6178,7 +6461,7 @@ def validate_file_mime_type(file: UploadFile, spec: Optional[AskFileSpec]):
     raise ValueError("File type not allowed")
 
 
-def validate_file_size(file: UploadFile, spec: Optional[AskFileSpec]):
+def validate_file_size(file: StarletteUploadFile, spec: Optional[AskFileSpec]):
     """Validate the file size as configured in config.features.spontaneous_file_upload.
     Args:
         file (UploadFile): The file to validate.

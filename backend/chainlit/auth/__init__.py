@@ -1,3 +1,4 @@
+import hashlib
 import os
 from typing import Optional
 
@@ -107,12 +108,7 @@ async def resolve_provider_identity(user: User, data_layer) -> User:
     provider = metadata.get("provider")
     if not provider:
         return user
-    try:
-        existing = await data_layer.get_user(user.identifier)
-    except Exception:
-        # Login availability wins; create_user below retains the legacy path.
-        logger.exception("Unable to check OAuth identity collision")
-        return user
+    existing = await data_layer.get_user(user.identifier)
     if existing is None:
         return user
     existing_metadata = existing.metadata if isinstance(existing.metadata, dict) else {}
@@ -124,6 +120,21 @@ async def resolve_provider_identity(user: User, data_layer) -> User:
         display_name=user.display_name,
         metadata=dict(metadata),
     )
+
+
+async def persist_user_identity(user: User, data_layer) -> User:
+    """Resolve and persist one login identity atomically across workers."""
+    from chainlit.thread_execution import thread_execution
+
+    key = "user-identity:" + hashlib.sha256(user.identifier.encode("utf-8")).hexdigest()
+    async with thread_execution(key, check_pending=False):
+        resolved = await resolve_provider_identity(user, data_layer)
+        persisted = await data_layer.create_user(resolved)
+        if persisted is not None and persisted.identifier != resolved.identifier:
+            raise RuntimeError("User persistence returned a different identity")
+        if persisted is None and resolved.identifier != user.identifier:
+            raise RuntimeError("User persistence dropped the resolved identity")
+        return resolved
 
 
 async def get_current_user_optional(

@@ -164,6 +164,8 @@ class BaseSession:
     # the object (and this token); a new session with the same client id does
     # not.
     generation: str
+    auth_invalid: bool
+    auth_watchdog_task: Optional[asyncio.Task]
 
     def __init__(
         self,
@@ -191,6 +193,8 @@ class BaseSession:
         self.token = token
         self.has_first_interaction = False
         self.chat_started = False
+        self.auth_invalid = False
+        self.auth_watchdog_task = None
         self.user_env = user_env or {}
         self.environ = environ or {}
         self.chat_profile = chat_profile
@@ -290,28 +294,40 @@ class BaseSession:
 
         try:
             if path:
-                # Copy the file from the given path
+                # Copy in bounded chunks so path-based persistence has the
+                # same actual-byte cap as streamed uploads.
+                written = 0
                 async with (
                     aiofiles.open(path, "rb") as src,
                     aiofiles.open(file_path, "wb") as dst,
                 ):
-                    await dst.write(await src.read())
+                    while chunk := await src.read(1024 * 1024):
+                        written += len(chunk)
+                        if max_bytes is not None and written > max_bytes:
+                            raise ValueError("File size too large")
+                        await dst.write(chunk)
             elif content is not None:
-                # Write the provided content to the file
+                if isinstance(content, str):
+                    content = content.encode("utf-8")
+                if max_bytes is not None and len(content) > max_bytes:
+                    raise ValueError("File size too large")
                 async with aiofiles.open(file_path, "wb") as buffer:
-                    if isinstance(content, str):
-                        content = content.encode("utf-8")
                     await buffer.write(content)
             elif fileobj is not None:
-                # Stream in bounded chunks so a large upload never has to fit
-                # in memory. Enforce the cap against bytes actually written:
-                # the declared size can be absent or stale.
                 written = 0
+
+                async def chunks():
+                    if hasattr(fileobj, "read"):
+                        while chunk := await asyncio.to_thread(
+                            fileobj.read, 1024 * 1024
+                        ):
+                            yield chunk
+                    else:
+                        async for chunk in fileobj:
+                            yield chunk
+
                 async with aiofiles.open(file_path, "wb") as buffer:
-                    while True:
-                        chunk = await asyncio.to_thread(fileobj.read, 1024 * 1024)
-                        if not chunk:
-                            break
+                    async for chunk in chunks():
                         written += len(chunk)
                         if max_bytes is not None and written > max_bytes:
                             raise ValueError("File size too large")
@@ -320,7 +336,6 @@ class BaseSession:
             file_path.unlink(missing_ok=True)
             raise
 
-        # Get the file size
         file_size = file_path.stat().st_size
         if max_bytes is not None and file_size > max_bytes:
             file_path.unlink(missing_ok=True)
@@ -468,7 +483,9 @@ class WebsocketSession(BaseSession):
         self.run_tasks: set[asyncio.Task] = set()
         self.audio_lock = asyncio.Lock()
         self.audio_tasks: set[asyncio.Task] = set()
+        self.startup_tasks: set[asyncio.Task] = set()
         self.processed_message_ids: set[str] = set()
+        self.thread_deleted = False
 
         match = (
             re.match(
@@ -556,13 +573,25 @@ class WebsocketSession(BaseSession):
         self.mcp_sessions[name] = new_session
         return old
 
-    async def delete(self):
-        """Delete the session."""
-        owned_tasks = [*self.run_tasks, *self.audio_tasks]
+    async def cancel_owned_tasks(self) -> None:
+        """Cancel and await every callback owned by this session."""
+        owned_tasks = {*self.run_tasks, *self.audio_tasks, *self.startup_tasks}
+        if self.current_task is not None:
+            owned_tasks.add(self.current_task)
         for task in owned_tasks:
             task.cancel()
         if owned_tasks:
             await asyncio.gather(*owned_tasks, return_exceptions=True)
+
+    async def invalidate_thread(self) -> None:
+        """Refuse further work after the session's thread was deleted."""
+        self.thread_deleted = True
+        self.thread_queues.clear()
+        await self.cancel_owned_tasks()
+
+    async def delete(self):
+        """Delete the session."""
+        await self.cancel_owned_tasks()
 
         if self.files_dir.is_dir():
             shutil.rmtree(self.files_dir)
@@ -639,6 +668,14 @@ class WebsocketSession(BaseSession):
             session
             for session in ws_sessions_id.values()
             if session.user is not None and session.user.identifier == user_identifier
+        ]
+
+    @classmethod
+    def sessions_for_thread(cls, thread_id: str) -> List["WebsocketSession"]:
+        return [
+            session
+            for session in ws_sessions_id.values()
+            if session.thread_id == thread_id
         ]
 
     @classmethod

@@ -12,9 +12,10 @@ import { IQuestion } from './types/question';
 import type { ChainlitAPI } from './api';
 import { ChainlitContext } from './context';
 import {
-  MCP_STORAGE_KEY,
-  parseStoredMcps,
-  serializeStoredMcps
+  clearLegacyMcpStorage,
+  clearStoredMcps,
+  readStoredMcps,
+  writeStoredMcps
 } from './mcpStorage';
 import {
   IAction,
@@ -77,6 +78,7 @@ export interface ChainlitState {
     { title: string; elements: IMessageElement[]; key?: string } | undefined;
   currentThreadId: string | undefined;
   mcps: IMcp[];
+  mcpPrincipal: string | null;
   favoriteMessages: IStep[];
   prompts: IPrompt[];
   promptUpdates: IPromptUpdate[];
@@ -91,23 +93,6 @@ type ChainlitStore = StoreApi<ChainlitState>;
 
 const stores = new WeakMap<ChainlitAPI, ChainlitStore>();
 const initialStates = new WeakMap<ChainlitStore, ChainlitState>();
-function readStoredMcps(): IMcp[] {
-  const raw = localStorage.getItem(MCP_STORAGE_KEY);
-  const mcps = parseStoredMcps(raw);
-  if (raw === null) return mcps;
-
-  // Rewrite a pre-upgrade payload immediately so stale headers or URL
-  // credentials do not sit at rest until the next mcps write or logout.
-  const sanitized = serializeStoredMcps(mcps);
-  if (sanitized === raw) return mcps;
-
-  if (mcps.length === 0) {
-    localStorage.removeItem(MCP_STORAGE_KEY);
-  } else {
-    localStorage.setItem(MCP_STORAGE_KEY, sanitized);
-  }
-  return mcps;
-}
 
 function initialState(): ChainlitState {
   return {
@@ -148,7 +133,8 @@ function initialState(): ChainlitState {
     },
     sideView: undefined,
     currentThreadId: undefined,
-    mcps: readStoredMcps(),
+    mcps: [],
+    mcpPrincipal: null,
     favoriteMessages: [],
     prompts: [],
     promptUpdates: [],
@@ -193,9 +179,11 @@ function writeValue<K extends ChainlitStateKey>(
   } else if (key === 'threadHistory' && value) {
     nextState.threadHistory = withGroupedThreads(value as ThreadHistory);
   } else if (key === 'mcps') {
-    localStorage.setItem(MCP_STORAGE_KEY, serializeStoredMcps(value as IMcp[]));
+    const principal = store.getState().mcpPrincipal;
+    if (principal) {
+      writeStoredMcps(principal, value as IMcp[]);
+    }
   }
-
   store.setState(nextState);
 }
 
@@ -231,12 +219,35 @@ export function useResetChainlitState<K extends ChainlitStateKey>(key: K) {
       value = store.getState().chatSettingsDefaultValue as ChainlitState[K];
     }
     if (key === 'mcps') {
-      localStorage.removeItem(MCP_STORAGE_KEY);
+      clearStoredMcps(store.getState().mcpPrincipal || undefined);
       store.setState({ mcps: [] });
       return;
     }
     writeValue(store, key, value as ChainlitState[K]);
   }, [key, store]);
+}
+
+export function useSetMcpPrincipal() {
+  const client = useContext(ChainlitContext);
+  const store = getChainlitStore(client);
+
+  return useCallback(
+    (principal: string | null) => {
+      const current = store.getState().mcpPrincipal;
+      if (current === principal) return;
+      clearLegacyMcpStorage();
+      if (principal === null) {
+        clearStoredMcps(current || undefined);
+        store.setState({ mcps: [], mcpPrincipal: null });
+        return;
+      }
+      store.setState({
+        mcps: readStoredMcps(principal),
+        mcpPrincipal: principal
+      });
+    },
+    [store]
+  );
 }
 
 export function getChatSettingsDefaultValue(

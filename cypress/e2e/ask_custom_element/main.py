@@ -27,7 +27,7 @@ async def on_start():
         },
     )
     res = await cl.AskElementMessage(
-        content="Create a new Jira ticket:", element=element, timeout=10
+        content="Create a new Jira ticket:", element=element, timeout=60
     ).send()
     if res and res.get("submitted"):
         await cl.Message(

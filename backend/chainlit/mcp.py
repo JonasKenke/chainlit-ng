@@ -2,7 +2,7 @@ import ipaddress
 import os
 import re
 import socket
-from typing import Callable, Dict, Literal, Optional, Union
+from typing import Awaitable, Callable, Dict, Literal, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 import anyio
@@ -305,6 +305,10 @@ def validate_mcp_url(url: str, allowed_urls: list[str]) -> None:
             and _host_matches(parsed.host, allowed_parsed.hostname or "")
             and _effective_port(parsed) == _effective_port(allowed_parsed)
             and _path_matches(parsed.path or "/", allowed_parsed.path or "/")
+            and (
+                not allowed_parsed.query
+                or parsed.query.decode("ascii") == allowed_parsed.query
+            )
         ):
             return
 
@@ -539,8 +543,9 @@ _MCP_CONNECT_TIMEOUT_HTTP = 30.0
 
 
 def make_mcp_http_client_factory(
-    check_destination: Callable[[str], None],
+    check_destination: Optional[Callable[[str], None]] = None,
     on_blocked: Optional[Callable[[McpDestinationError], None]] = None,
+    request_hooks: Optional[list[Callable[[httpx2.Request], Awaitable[None]]]] = None,
 ) -> McpHttpClientFactory:
     """Build the httpx2 client factory used by the SSE and streamable-http transports.
 
@@ -586,6 +591,8 @@ def make_mcp_http_client_factory(
         auth: Optional[httpx2.Auth] = None,
     ) -> httpx2.AsyncClient:
         async def _check_request(request: httpx2.Request) -> None:
+            if check_destination is None:
+                return
             try:
                 check_destination(str(request.url))
             except McpDestinationError as exc:
@@ -598,7 +605,12 @@ def make_mcp_http_client_factory(
             timeout=timeout if timeout is not None else httpx2.Timeout(30.0),
             headers=headers,
             auth=auth,
-            event_hooks={"request": [_check_request]},
+            event_hooks={
+                "request": [
+                    *(request_hooks or []),
+                    *([_check_request] if check_destination is not None else []),
+                ]
+            },
             transport=_DnsPinnedMcpTransport(
                 allow_private=allow_private,
                 on_blocked=on_blocked,

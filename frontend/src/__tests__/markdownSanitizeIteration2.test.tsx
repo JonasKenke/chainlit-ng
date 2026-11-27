@@ -66,4 +66,21 @@ describe('raw Markdown HTML style sanitizer', () => {
     expect(container.querySelector('.font-bold')?.textContent).toBe('bold');
     expect(container.querySelector('.italic')?.textContent).toBe('emphasis');
   });
+
+  it.each([
+    '<set attributeName="href" to="javascript:window.__auditXss=1"/>',
+    '<animate attributeName="href" values="javascript:window.__auditXss=1"/>',
+    '<animateMotion attributeName="href" to="javascript:window.__auditXss=1"/>',
+    '<animateTransform attributeName="href" to="javascript:window.__auditXss=1"/>'
+  ])('removes SVG mutation elements: %s', (mutation) => {
+    const { container } = renderRaw(
+      `<svg><a href="#safe" target="_blank">${mutation}<text>click</text></a></svg>`
+    );
+
+    expect(
+      container.querySelector('set,animate,animateMotion,animateTransform')
+    ).toBeNull();
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('#safe');
+    expect(container.querySelector('svg')?.textContent).toContain('click');
+  });
 });

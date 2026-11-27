@@ -40,6 +40,7 @@ import { OutputAudioChunk } from './types/audio';
 import { ClientError } from './api';
 import { THREAD_HISTORY_PAGE_SIZE } from './constants';
 import { ChainlitContext } from './context';
+import { getAnonymousMcpPrincipal, getMcpPrincipal } from './mcpStorage';
 import {
   beginThreadHistoryRequest,
   finishThreadHistoryRequest,
@@ -48,7 +49,11 @@ import {
   isLatestThreadHistoryRequest
 } from './threadHistoryRequests';
 import type { IToken } from './useChatData';
-import { getParentWindowOrigin, isTrustedMessageOrigin } from './windowMessage';
+import {
+  getParentWindowOrigin,
+  isEmbeddedWindow,
+  isTrustedMessageOrigin
+} from './windowMessage';
 
 function approvalFromStep(step: IStep): IApproval | null {
   const raw = (step.metadata as Record<string, any> | undefined)?.approval;
@@ -148,8 +153,17 @@ const useChatSession = () => {
   const setFirstUserInteraction = useSetChainlitState('firstUserInteraction');
   const setLoading = useSetChainlitState('loading');
   const setMcps = useSetChainlitState('mcps');
-  const wavStreamPlayer = useChainlitStore((state) => state.wavStreamPlayer);
+  const user = useChainlitStore((state) => state.user);
+  const authConfig = useChainlitStore((state) => state.auth);
+  const mcpPrincipal = useChainlitStore((state) => state.mcpPrincipal);
+  const expectedMcpPrincipal = user
+    ? getMcpPrincipal(client.httpEndpoint, user)
+    : authConfig && !authConfig.requireLogin
+      ? getAnonymousMcpPrincipal(client.httpEndpoint)
+      : null;
+  const mcpPrincipalReady = mcpPrincipal === expectedMcpPrincipal;
   const wavRecorder = useChainlitStore((state) => state.wavRecorder);
+  const wavStreamPlayer = useChainlitStore((state) => state.wavStreamPlayer);
   const setMessages = useSetChainlitState('messages');
   const setAskUser = useSetChainlitState('askUser');
   const setCallFn = useSetChainlitState('callFn');
@@ -270,11 +284,19 @@ const useChatSession = () => {
             promise
               .then((response) => {
                 setMcps((prev) =>
-                  applyMcpConnectResponse(prev, mcp.name, response)
+                  getChainlitStore(client).getState().mcpPrincipal ===
+                  mcpPrincipal
+                    ? applyMcpConnectResponse(prev, mcp.name, response)
+                    : prev
                 );
               })
               .catch((error: ClientError) => {
-                setMcps((prev) => markMcpFailed(prev, mcp.name, error?.detail));
+                setMcps((prev) =>
+                  getChainlitStore(client).getState().mcpPrincipal ===
+                  mcpPrincipal
+                    ? markMcpFailed(prev, mcp.name, error?.detail)
+                    : prev
+                );
               });
           });
 
@@ -755,7 +777,14 @@ const useChatSession = () => {
         // Echoing to '*' would hand backend window messages to any embedding
         // page. Only a same-origin parent or an explicitly allowed parent
         // origin may receive them; a top-level window does not echo at all.
-        if (window.parent === window) return;
+        if (
+          !isEmbeddedWindow({
+            hasFrameElement: window.frameElement !== null,
+            parentIsSelf: window.parent === window
+          })
+        ) {
+          return;
+        }
         const target = getParentWindowOrigin();
         if (!target) return;
         if (
@@ -795,7 +824,7 @@ const useChatSession = () => {
         }
       });
     },
-    [setSession, sessionId, idToResume, chatProfile, config]
+    [setSession, sessionId, idToResume, chatProfile, config, mcpPrincipal]
   );
 
   // Keep a single debounced connect for the lifetime of the session. A new
@@ -829,7 +858,8 @@ const useChatSession = () => {
     sessionId,
     chatProfile,
     idToResume,
-    setChatProfile
+    setChatProfile,
+    mcpPrincipalReady
   };
 };
 

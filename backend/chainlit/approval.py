@@ -379,11 +379,49 @@ def step_lock(thread_id: str, step_id: str) -> asyncio.Lock:
     return lock
 
 
+class ThreadDeletedError(RuntimeError):
+    """A write targeted a thread that has been deleted."""
+
+
+_DELETED_THREAD_KEY = "thread:deleted:"
+
+
+def thread_metadata_lock(thread_id: str):
+    """Serialize thread deletion with ordinary thread/step writes."""
+    return get_state_store().lock(f"thread-metadata:{thread_id}", ttl=10, wait=5)
+
+
 def mark_thread_deleted(thread_id: str) -> None:
     """Tombstone a thread so approval-bearing steps cannot re-create it."""
     _deleted_threads[thread_id] = None
     while len(_deleted_threads) > _DELETED_THREAD_LIMIT:
         _deleted_threads.pop(next(iter(_deleted_threads)))
+
+
+async def persist_thread_deleted(thread_id: str) -> None:
+    """Share a deletion tombstone with other workers when supported."""
+    store = get_state_store()
+    if store.shared:
+        await store.set(
+            f"{_DELETED_THREAD_KEY}{thread_id}",
+            b"1",
+            ttl=float(config.project.user_session_timeout) + 60.0,
+        )
+
+
+async def clear_persisted_thread_deleted(thread_id: str) -> None:
+    store = get_state_store()
+    if store.shared:
+        await store.delete(f"{_DELETED_THREAD_KEY}{thread_id}")
+
+
+async def is_thread_deleted_across_workers(thread_id: str) -> bool:
+    if is_thread_deleted(thread_id):
+        return True
+    store = get_state_store()
+    if not store.shared:
+        return False
+    return await store.exists(f"{_DELETED_THREAD_KEY}{thread_id}")
 
 
 def clear_thread_deleted(thread_id: str) -> None:

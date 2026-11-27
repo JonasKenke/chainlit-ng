@@ -1,6 +1,7 @@
 import { sep } from 'path';
 
-import { setupWebSocketListener, submitMessage } from '../../support/testUtils';
+import { submitMessage } from '../../support/testUtils';
+import { THREAD_1_ID, THREAD_2_ID, threadIdSelector } from './threadIds';
 
 // Constants
 const SELECTORS = {
@@ -14,8 +15,8 @@ const SELECTORS = {
   POSITIVE_FEEDBACK_ACTIVE: '.positive-feedback-on',
   STEP: '.step',
   THREAD_HISTORY: '#thread-history',
-  THREAD_TEST1: '#thread-test1',
-  THREAD_TEST2: '#thread-test2',
+  THREAD_TEST1: threadIdSelector(THREAD_1_ID),
+  THREAD_TEST2: threadIdSelector(THREAD_2_ID),
   THREAD_OPTIONS: '#thread-options',
   DELETE_THREAD: '#delete-thread',
   CONFIRM_BUTTON: "[role='alertdialog'] button.bg-primary",
@@ -140,7 +141,7 @@ const cleanupThreadHistory = () => {
   cy.task('deleteFileIfExists', threadHistoryFile);
 };
 
-describe.skip('Data Layer', () => {
+describe('Data Layer', () => {
   describe('Data Features with Persistence', () => {
     before(cleanupThreadHistory);
     afterEach(cleanupThreadHistory);
@@ -156,7 +157,9 @@ describe.skip('Data Layer', () => {
       verifyThreadResume();
     });
 
-    it('Verifies thread continuation after server restart and new thread creation', () => {
+    // Skipped upstream: restarting the app mid-spec intermittently misses
+    // Cypress' page-load event after the server comes back.
+    it.skip('Verifies thread continuation after server restart and new thread creation', () => {
       cy.task('restartChainlit', Cypress.spec).then(() => {
         cy.section('Before server restart');
 
@@ -231,67 +234,54 @@ describe('Access Control', () => {
   });
 
   it('should not allow request forgery', () => {
-    let elementId: string = null;
     let sessionId: string | null = null;
 
-    setupWebSocketListener('element', (data) => {
-      elementId = data.id;
-    });
-
     cy.intercept('POST', '/login').as('login');
-
     cy.intercept('POST', '/set-session-cookie').as('setSession');
 
     login('user1', 'user1');
-
     startConversation();
 
-    let threadId: string = null;
-
-    cy.location('pathname')
-      .should('match', /^\/thread\//)
-      .then((pathname) => {
-        const parts = pathname.split('/');
-        threadId = parts[2];
-        expect(threadId).to.match(/^[a-zA-Z0-9_-]+$/);
-      });
-
-    // Wait for session ID capture
     cy.wait('@setSession').then((interception) => {
       sessionId = interception.request.body.session_id;
     });
-
     cy.wrap(null).should(() => {
       expect(sessionId).to.not.be.null;
     });
 
+    const forgedElement = {
+      type: 'custom',
+      id: 'forged',
+      name: 'forged',
+      display: 'inline',
+      url: 'http://example.org/test.txt'
+    };
+
     cy.then(() => {
+      if (!sessionId) throw new Error('session id was not captured');
+
+      // A body-supplied session id must reference a live server session.
       cy.request({
         method: 'PUT',
         url: '/project/element',
-        body: {
-          element: {
-            type: 'custom',
-            id: 'test',
-            name: 'test',
-            display: 'inline',
-            url: 'http://example.org/test.txt'
-          },
-          sessionId: sessionId
-        }
+        body: { element: forgedElement, sessionId: 'attacker-session' },
+        failOnStatusCode: false
+      }).then((response) => {
+        expect(response.status).to.eq(404);
+        expect(response.body.detail).to.eq('Session not found');
       });
-    });
 
-    cy.wrap(null).should(() => {
-      expect(elementId).to.exist;
-    });
-
-    cy.then(() => {
-      cy.request(`/project/thread/${threadId}/element/${elementId}`).then(
-        (response) => {
-          expect(response.body.url).to.not.equal('http://example.com/test.txt');
-        }
-      );
+      // The endpoint updates elements of the session thread; it must not
+      // create arbitrary elements once the session has started.
+      cy.request({
+        method: 'PUT',
+        url: '/project/element',
+        body: { element: forgedElement, sessionId },
+        failOnStatusCode: false
+      }).then((response) => {
+        expect(response.status).to.eq(404);
+        expect(response.body.detail).to.eq('Element not found');
+      });
     });
   });
 });

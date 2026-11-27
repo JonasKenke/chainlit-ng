@@ -10,6 +10,24 @@ the **streamable HTTP** transport. Developer-configured servers
 (`[[features.mcp.servers]]`) keep using their configured headers and do not use
 per-user OAuth. `useOAuth` is not supported for SSE or stdio connections.
 
+## Browser persistence
+
+User-provided MCP URLs are stored in `localStorage` only after the auth mode and
+signed-in principal are known. Storage keys include the Chainlit server origin
+and stable user ID, so another account on the same browser cannot restore or
+automatically reconnect the previous account's servers. Persisted entries are
+cleared on HTTP 401 and logout; in-memory state is dropped on principal changes.
+A previous principal's persisted entry remains under its origin/user-scoped key
+and is not loaded for the next user. When authentication is enabled, legacy
+global `mcp_storage_key` entries are removed because they cannot be attributed
+safely to a user. When authentication is disabled the legacy entry is migrated
+once to the origin-scoped anonymous principal, so saved servers survive the
+upgrade.
+
+URL path components can contain credentials. Treat stored MCP URLs as secrets;
+query credentials and userinfo are stripped, but the sanitized path remains
+available to the same principal for reconnect.
+
 ## Prerequisites
 
 - **Authentication is enabled.** The flow needs a signed-in `current_user`; an
@@ -148,16 +166,21 @@ expired or replayed state is rejected with `400`.
 
 ## Security boundaries and residuals
 
-The OAuth request guard is a **request-role allowlist for the OAuth flow**, not
-a network sandbox. It bounds the requests the flow makes on behalf of a
-user-supplied MCP server:
+The OAuth request guard is a **request-role allowlist for the OAuth flow**. It
+bounds the requests the flow makes on behalf of a user-supplied MCP server:
 
 - The marked MCP transport request may reach the server origin at any path.
 - Every other request of the flow (protected-resource metadata,
   authorization-server metadata, dynamic client registration, token exchange
   and refresh) may reach only an operator-listed authorization-server origin,
-  or the server origin for one of the two exact protected-resource metadata
-  URLs on `GET`.
+  or the server origin for one of the exact protected-resource metadata URLs
+  on `GET`.
+
+OAuth and non-OAuth MCP HTTP clients share the DNS-pinned transport. Every
+A/AAAA answer is validated, private/link-local addresses are denied by default,
+and the connection uses a validated numeric address while preserving the
+original Host header and TLS SNI. Set `CHAINLIT_MCP_ALLOW_PRIVATE=true` only for
+intentional internal MCP deployments.
 
 The server origin is therefore not an authorization-server entry: an
 authorization server that lives on the MCP server's origin must be listed
@@ -165,14 +188,10 @@ explicitly.
 
 The guard does **not** protect against:
 
-- **Plain-path SSRF.** A non-OAuth user-provided MCP connection keeps its
-  pre-existing URL surface; the guard only covers the OAuth flow.
-- **DNS rebinding.** Origins are matched by name, not by resolved address; a
-  listed hostname can resolve to a private address at request time (R13).
 - **Custom `resource_metadata` URLs on the server origin.** A server that
   advertises its protected-resource metadata at a non-standard URL on its own
-  origin is refused and the flow does not fall back (R10). Only the two exact
-  discovery URLs are reachable.
+  origin is refused and the flow does not fall back. Only the exact discovery
+  URLs are reachable.
 
 Once `user_oauth.enabled` is on, any authenticated user can reach any listed
 authorization server and can cause a client registration there. The allowlist

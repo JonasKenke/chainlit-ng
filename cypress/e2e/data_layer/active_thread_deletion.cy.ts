@@ -1,5 +1,7 @@
 import { sep } from 'path';
 
+import { THREAD_1_ID, threadIdSelector, threadPath } from './threadIds';
+
 const cleanupThreadHistory = () => {
   const pathItems = Cypress.spec.absolute.split(sep);
   pathItems[pathItems.length - 1] = 'thread_history.pickle';
@@ -31,11 +33,11 @@ describe('deleting the active thread', () => {
 
     login();
 
-    cy.get('#thread-test1').click();
-    cy.location('pathname').should('eq', '/thread/test1');
+    cy.get(threadIdSelector(THREAD_1_ID)).click();
+    cy.location('pathname').should('eq', threadPath(THREAD_1_ID));
     cy.get('.step').should('contain.text', 'Message 1');
 
-    cy.get('#thread-test1').find('#thread-options').click();
+    cy.get(threadIdSelector(THREAD_1_ID)).find('#thread-options').click();
     cy.get('#delete-thread').click();
     cy.get("[role='alertdialog'] button.bg-primary").click();
 
@@ -46,7 +48,7 @@ describe('deleting the active thread', () => {
     cy.then(() => releaseDeletion?.());
     cy.wait('@deleteThread');
 
-    cy.get('#thread-test1').should('not.exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('not.exist');
     cy.get('#thread-history').should('contain.text', 'thread 2');
     cy.get('.step').should('contain.text', 'Hello, send me a message!');
     cy.get('[data-step-type="user_message"]').should('not.exist');
@@ -54,6 +56,6 @@ describe('deleting the active thread', () => {
     cy.reload();
     cy.location('pathname').should('eq', '/');
     cy.get('#thread-history').should('contain.text', 'thread 2');
-    cy.get('#thread-test1').should('not.exist');
+    cy.get(threadIdSelector(THREAD_1_ID)).should('not.exist');
   });
 });

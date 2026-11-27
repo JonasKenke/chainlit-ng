@@ -1,6 +1,7 @@
 import { sep } from 'path';
 
 import { submitMessage } from '../../support/testUtils';
+import { THREAD_1_ID, threadIdSelector, threadPath } from './threadIds';
 
 const cleanupThreadHistory = () => {
   const pathItems = Cypress.spec.absolute.split(sep);
@@ -70,8 +71,8 @@ describe('new chat during thread-history refresh', () => {
       });
       login();
 
-      cy.get('#thread-test1').click();
-      cy.location('pathname').should('eq', '/thread/test1');
+      cy.get(threadIdSelector(THREAD_1_ID)).click();
+      cy.location('pathname').should('eq', threadPath(THREAD_1_ID));
       cy.get('.step').should('contain.text', 'Message 1');
 
       cy.get('#new-chat-button').first().click({ force: true });
@@ -88,7 +89,7 @@ describe('new chat during thread-history refresh', () => {
         'Continue after resuming'
       );
       cy.location('pathname').should('match', /^\/thread\//);
-      cy.location('pathname').should('not.eq', '/thread/test1');
+      cy.location('pathname').should('not.eq', threadPath(THREAD_1_ID));
       cy.get('.step').should('not.contain.text', 'Message 1');
     });
   }
@@ -124,12 +125,15 @@ describe('new chat during thread-history refresh', () => {
     cy.get('#new-chat-button').first().click({ force: true });
     cy.get('#confirm').should('be.visible');
     cy.get('#confirm').then(($confirm) => {
-      $confirm[0].addEventListener('click', () => releaseResponse?.(), {
+      const button = $confirm[0] as HTMLButtonElement;
+      button.addEventListener('click', () => releaseResponse?.(), {
         capture: true,
         once: true
       });
+      // Dispatch synchronously: the held history response can re-render and
+      // remove the dialog while Cypress waits for click actionability.
+      button.click();
     });
-    cy.get('#confirm').click();
 
     cy.wrap(null).should(() => expect(refreshReleased).to.equal(true));
     cy.wait('@listThreads');

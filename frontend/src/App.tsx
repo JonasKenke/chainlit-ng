@@ -32,10 +32,21 @@ function App() {
     window.location.pathname.startsWith(`${routerBasename}/prompt/`) ||
     window.location.pathname.startsWith(`${routerBasename}/skill/`);
 
-  const { isAuthenticated, data, isReady } = useAuth();
+  const { isAuthenticated, data, isReady, user } = useAuth();
+  const userEnvPrincipal = isAuthenticated ? (user?.id ?? 'anonymous') : null;
   const userEnv = useAppStore((state) => state.userEnv);
-  const { connect, chatProfile, setChatProfile, idToResume, sessionId } =
-    useChatSession();
+  const setUserEnvPrincipal = useAppStore((state) => state.setUserEnvPrincipal);
+  const userEnvReady = useAppStore(
+    (state) => state.userEnvPrincipal === userEnvPrincipal
+  );
+  const {
+    connect,
+    chatProfile,
+    setChatProfile,
+    idToResume,
+    sessionId,
+    mcpPrincipalReady
+  } = useChatSession();
 
   const configLoaded = !!config;
 
@@ -46,7 +57,18 @@ function App() {
     : false;
 
   useEffect(() => {
-    if (!isAuthenticated || !isReady || !chatProfileOk) {
+    if (!isReady) return;
+    setUserEnvPrincipal(userEnvPrincipal);
+  }, [isReady, setUserEnvPrincipal, userEnvPrincipal]);
+
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !isReady ||
+      !chatProfileOk ||
+      !userEnvReady ||
+      !mcpPrincipalReady
+    ) {
       return;
     }
 
@@ -56,13 +78,15 @@ function App() {
     });
   }, [
     userEnv,
+    userEnvReady,
     isAuthenticated,
     connect,
     isReady,
     chatProfileOk,
     chatProfile,
     idToResume,
-    sessionId
+    sessionId,
+    mcpPrincipalReady
   ]);
 
   useEffect(() => {

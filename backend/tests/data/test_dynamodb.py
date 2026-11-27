@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError  # type: ignore[import-untyped]
 from chainlit.data.dynamodb import DynamoDBDataLayer
 from chainlit.data.storage_clients.base import BaseStorageClient
 from chainlit.types import FeedbackThreadLookup, Pagination, ThreadFilter, ThreadGrant
+from chainlit.user import User
 
 
 def _make_layer(items=None):
@@ -174,7 +175,8 @@ class FakeDynamoDB:
         else:
             matched = [item for item in self.items if item["PK"]["S"] == pk]
             if "begins_with" in kwargs["KeyConditionExpression"]:
-                prefix = kwargs["ExpressionAttributeValues"][":sk"]["S"]
+                values = kwargs["ExpressionAttributeValues"]
+                prefix = (values.get(":sk_prefix") or values[":sk"])["S"]
                 matched = [
                     item for item in matched if item["SK"]["S"].startswith(prefix)
                 ]
@@ -261,6 +263,7 @@ def _thread_item(thread_id, user_id):
         "UserThreadPK": {"S": f"USER#{user_id}"},
         "UserThreadSK": {"S": "TS#2026-01-01T00:00:00"},
         "name": {"S": thread_id},
+        "userId": {"S": user_id},
     }
 
 
@@ -867,3 +870,80 @@ async def test_list_threads_ignores_the_shared_filter_and_logs_the_omission(
 
     assert [thread["id"] for thread in page.data] == ["thread-1"]
     assert "shared threads are not listed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_user_lookup_is_strongly_consistent():
+    layer, client = _make_layer()
+    client.get_item.return_value = {}
+
+    assert await layer.get_user("alice@example.com") is None
+
+    assert client.get_item.call_args.kwargs["ConsistentRead"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_user_preserves_existing_identity_for_same_provider():
+    layer, client = _make_layer()
+    client.get_item.return_value = {
+        "Item": {
+            "PK": {"S": "USER#alice@example.com"},
+            "SK": {"S": "USER"},
+            "id": {"S": "alice@example.com"},
+            "identifier": {"S": "alice@example.com"},
+            "createdAt": {"S": "2026-01-01T00:00:00Z"},
+            "metadata": {"M": {"provider": {"S": "github"}}},
+        }
+    }
+
+    persisted = await layer.create_user(
+        User(
+            identifier="alice@example.com",
+            metadata={"provider": "github", "image": "new"},
+        )
+    )
+
+    assert persisted is not None
+    assert persisted.createdAt == "2026-01-01T00:00:00Z"
+    assert persisted.metadata == {"provider": "github", "image": "new"}
+    assert client.put_item.call_args.kwargs["ConditionExpression"]
+
+
+@pytest.mark.asyncio
+async def test_create_user_refuses_cross_provider_overwrite():
+    layer, client = _make_layer()
+    original = {
+        "PK": {"S": "USER#alice@example.com"},
+        "SK": {"S": "USER"},
+        "id": {"S": "alice@example.com"},
+        "identifier": {"S": "alice@example.com"},
+        "createdAt": {"S": "2026-01-01T00:00:00Z"},
+        "metadata": {"M": {"provider": {"S": "github"}}},
+    }
+    client.get_item.return_value = {"Item": original}
+
+    persisted = await layer.create_user(
+        User(identifier="alice@example.com", metadata={"provider": "google"})
+    )
+
+    assert persisted is None
+    client.put_item.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stale_owner_gsi_entry_cannot_delete_or_read_new_owner_thread():
+    thread = _thread_item("thread-1", "bob-id")
+    favorite = _step_item("thread-1", "step-1")
+    favorite["metadata"] = {"M": {"favorite": {"BOOL": True}}}
+    layer, client = _make_delete_layer(
+        [thread, favorite],
+        stale_gsi_items=[_stale_gsi_item("thread-1", "alice-id")],
+        page_size=10,
+    )
+
+    assert await layer.get_favorite_steps("alice-id") == []
+    assert await layer.delete_all_threads("alice-id") == 0
+    assert any(item["PK"] == {"S": "THREAD#thread-1"} for item in client.items)
+    assert any(
+        kwargs.get("ConsistentRead") is True for kwargs in client.get_item_kwargs
+    )

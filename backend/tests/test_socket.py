@@ -1,5 +1,6 @@
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -12,6 +13,8 @@ from chainlit.socket import (
     _authenticate_connection,
     _get_token,
     _get_token_from_cookie,
+    _start_chat_start,
+    _start_run,
     audio_end,
     clean_session,
     connect,
@@ -654,6 +657,7 @@ class TestConnectionSuccessfulIdempotency:
             patch("chainlit.socket.config", mock_config),
         ):
             await connection_successful("sid-1")
+            await session.current_task
             # Simulate reconnect: same session object, chat_started now True.
             await connection_successful("sid-1")
 
@@ -688,6 +692,7 @@ class TestConnectionSuccessfulIdempotency:
             patch("chainlit.socket.config", mock_config),
         ):
             await connection_successful("sid-1")
+            await session.current_task
 
         assert on_chat_start.call_count == 1
         assert session.chat_started is True
@@ -718,6 +723,7 @@ class TestConnectionSuccessfulIdempotency:
             patch("chainlit.socket.config", mock_config),
         ):
             await connection_successful("sid-1")
+            await session.current_task
             session.restored = True
             await connection_successful("sid-1")
 
@@ -1034,3 +1040,71 @@ class TestResumeOrphan:
         kwargs = mock_data_layer.write_approval.call_args.kwargs
         assert kwargs["expected_revision"] == 1
         assert kwargs["record"]["terminalReason"] == "server_restart"
+
+
+class TestChatStartTaskTracking:
+    async def test_session_delete_cancels_in_flight_chat_start(
+        self, tmp_path, monkeypatch
+    ):
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def slow_chat_start():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        monkeypatch.setattr("chainlit.config.FILES_DIRECTORY", tmp_path)
+        session = WebsocketSession(
+            id="chat-start-session",
+            socket_id="sid-chat-start",
+            emit=AsyncMock(),
+            emit_call=AsyncMock(),
+            user_env={},
+            client_type="webapp",
+            user=None,
+        )
+        with patch.object(config.code, "on_chat_start", slow_chat_start):
+            task = _start_chat_start(session)
+            await asyncio.wait_for(started.wait(), timeout=1)
+            assert task in session.startup_tasks
+            await session.delete()
+
+        assert cancelled.is_set()
+        assert task.cancelled()
+
+
+class TestThreadRunSerialization:
+    async def test_two_sessions_cannot_execute_one_thread_concurrently(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        second_started = asyncio.Event()
+
+        def session():
+            return SimpleNamespace(
+                thread_id="shared-thread",
+                run_lock=asyncio.Lock(),
+                run_tasks=set(),
+                current_task=None,
+            )
+
+        async def first():
+            started.set()
+            await release.wait()
+
+        async def second():
+            second_started.set()
+
+        first_session = session()
+        second_session = session()
+        first_task = _start_run(first_session, first())
+        await asyncio.wait_for(started.wait(), timeout=1)
+        second_task = _start_run(second_session, second())
+        await asyncio.sleep(0)
+
+        assert not second_started.is_set()
+        release.set()
+        await asyncio.gather(first_task, second_task)
+        assert second_started.is_set()

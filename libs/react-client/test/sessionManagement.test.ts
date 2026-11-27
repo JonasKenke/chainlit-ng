@@ -9,7 +9,11 @@ import { IMcp } from '../src/types/mcp';
 
 import { ChainlitContext } from '../src/context';
 import { MCP_STORAGE_KEY } from '../src/mcpStorage';
-import { useChainlitState } from '../src/state';
+import {
+  useChainlitState,
+  useResetChainlitState,
+  useSetMcpPrincipal
+} from '../src/state';
 
 const createWrapper = (client: any) => {
   return ({ children }: { children: React.ReactNode }) =>
@@ -21,11 +25,15 @@ describe('MCP credential storage', () => {
     localStorage.clear();
   });
 
-  it('keeps headers in memory but never persists them', () => {
+  it('keeps headers in memory but persists only for the active principal', () => {
     const client = { logout: vi.fn() };
-    const { result } = renderHook(() => useChainlitState('mcps'), {
-      wrapper: createWrapper(client)
-    });
+    const { result } = renderHook(
+      () => ({
+        mcps: useChainlitState('mcps'),
+        setPrincipal: useSetMcpPrincipal()
+      }),
+      { wrapper: createWrapper(client) }
+    );
     const raw = 'https://user:pass@example.com/mcp?token=query-secret#frag';
     const mcp: IMcp = {
       name: 'user',
@@ -37,11 +45,12 @@ describe('MCP credential storage', () => {
       headers: { Authorization: 'Bearer header-secret' }
     };
 
-    act(() => {
-      result.current[1]([mcp]);
-    });
+    act(() => result.current.setPrincipal('alice-principal'));
+    act(() => result.current.mcps[1]([mcp]));
 
-    const stored = localStorage.getItem(MCP_STORAGE_KEY) || '';
+    const key = localStorage.key(0)!;
+    const stored = localStorage.getItem(key) || '';
+    expect(key.startsWith(`${MCP_STORAGE_KEY}:`)).toBe(true);
     expect(stored).not.toContain('header-secret');
     expect(stored).not.toContain('query-secret');
     expect(stored).not.toContain('pass@');
@@ -55,27 +64,29 @@ describe('MCP credential storage', () => {
         url: 'https://example.com/mcp'
       }
     ]);
-    // The reconnect payload stays available for the current session.
-    expect(result.current[0][0].headers).toEqual({
+    expect(result.current.mcps[0][0].headers).toEqual({
       Authorization: 'Bearer header-secret'
     });
-    expect(result.current[0][0].url).toBe(raw);
+    expect(result.current.mcps[0][0].url).toBe(raw);
   });
 
   it('clears persisted and in-memory MCPs on logout', async () => {
-    localStorage.setItem(
-      MCP_STORAGE_KEY,
-      JSON.stringify([{ name: 'stale', status: 'connected', type: 'sse' }])
-    );
     const client = { logout: vi.fn().mockResolvedValue(undefined) };
     const { result } = renderHook(
       () => ({
         session: useSessionManagement(),
-        mcps: useChainlitState('mcps')
+        mcps: useChainlitState('mcps'),
+        setPrincipal: useSetMcpPrincipal()
       }),
       { wrapper: createWrapper(client) }
     );
 
+    act(() => {
+      result.current.setPrincipal('alice-principal');
+      result.current.mcps[1]([
+        { name: 'private', status: 'connected', type: 'sse' }
+      ]);
+    });
     expect(result.current.mcps[0]).toHaveLength(1);
 
     await act(async () => {
@@ -84,10 +95,11 @@ describe('MCP credential storage', () => {
 
     expect(client.logout).toHaveBeenCalledOnce();
     expect(localStorage.getItem(MCP_STORAGE_KEY)).toBeNull();
+    expect(localStorage.length).toBe(0);
     expect(result.current.mcps[0]).toEqual([]);
   });
 
-  it('purges legacy credentials from the raw key on store init', () => {
+  it('purges legacy global credentials when a principal is resolved', () => {
     localStorage.setItem(
       MCP_STORAGE_KEY,
       JSON.stringify([
@@ -103,34 +115,80 @@ describe('MCP credential storage', () => {
     );
     const client = { logout: vi.fn() };
 
-    const { result } = renderHook(() => useChainlitState('mcps'), {
-      wrapper: createWrapper(client)
-    });
+    const { result } = renderHook(
+      () => ({
+        mcps: useChainlitState('mcps'),
+        setPrincipal: useSetMcpPrincipal()
+      }),
+      { wrapper: createWrapper(client) }
+    );
 
-    const stored = localStorage.getItem(MCP_STORAGE_KEY) || '';
-    expect(stored).not.toContain('header-secret');
-    expect(stored).not.toContain('query-secret');
-    expect(stored).not.toContain('pass@');
-    expect(JSON.parse(stored)).toEqual([
-      {
-        name: 'legacy',
-        status: 'connected',
-        isUserProvided: true,
-        clientType: 'sse',
-        url: 'https://example.com/mcp'
-      }
-    ]);
-    expect(result.current[0][0].url).toBe('https://example.com/mcp');
-  });
-
-  it('removes a corrupt raw key on store init', () => {
-    localStorage.setItem(MCP_STORAGE_KEY, '{"name":');
-    const client = { logout: vi.fn() };
-
-    renderHook(() => useChainlitState('mcps'), {
-      wrapper: createWrapper(client)
-    });
+    act(() => result.current.setPrincipal('alice-principal'));
 
     expect(localStorage.getItem(MCP_STORAGE_KEY)).toBeNull();
+    expect(result.current.mcps[0]).toEqual([]);
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('clears MCPs on reset without dropping the principal scope', () => {
+    const client = { logout: vi.fn() };
+    const { result } = renderHook(
+      () => ({
+        mcps: useChainlitState('mcps'),
+        reset: useResetChainlitState('mcps'),
+        setPrincipal: useSetMcpPrincipal()
+      }),
+      { wrapper: createWrapper(client) }
+    );
+
+    act(() => {
+      result.current.setPrincipal('alice-principal');
+      result.current.mcps[1]([
+        { name: 'private', status: 'connected', type: 'sse' }
+      ]);
+    });
+    expect(localStorage.length).toBe(1);
+
+    act(() => result.current.reset());
+
+    expect(result.current.mcps[0]).toEqual([]);
+    expect(localStorage.length).toBe(0);
+
+    act(() =>
+      result.current.mcps[1]([
+        { name: 'again', status: 'connected', type: 'sse' }
+      ])
+    );
+
+    expect(result.current.mcps[0][0].name).toBe('again');
+    expect(localStorage.length).toBe(1);
+  });
+
+  it('drops Alice MCP state when the principal changes to Bob', () => {
+    const client = { logout: vi.fn() };
+    const { result } = renderHook(
+      () => ({
+        mcps: useChainlitState('mcps'),
+        setPrincipal: useSetMcpPrincipal()
+      }),
+      { wrapper: createWrapper(client) }
+    );
+    const aliceMcp: IMcp = {
+      name: 'alice-private',
+      status: 'connected',
+      isUserProvided: true,
+      clientType: 'sse',
+      url: 'https://mcp.example.com/alice-path-token'
+    };
+
+    act(() => {
+      result.current.setPrincipal('alice-principal');
+      result.current.mcps[1]([aliceMcp]);
+    });
+    expect(result.current.mcps[0]).toEqual([aliceMcp]);
+
+    act(() => result.current.setPrincipal('bob-principal'));
+
+    expect(result.current.mcps[0]).toEqual([]);
   });
 });

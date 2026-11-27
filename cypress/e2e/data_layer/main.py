@@ -23,9 +23,11 @@ os.environ["CHAINLIT_AUTH_SECRET"] = "SUPER_SECRET"  # nosec B105
 
 now = utc_now()
 
+# Socket connect and resume accept only canonical UUID thread ids; keep these
+# fixtures in sync with cypress/e2e/data_layer/threadIds.ts.
 thread_history = [
     {
-        "id": "test1",
+        "id": "11111111-1111-4111-8111-111111111111",
         "name": "thread 1",
         "createdAt": now,
         "userId": "user1_id",
@@ -48,7 +50,7 @@ thread_history = [
         ],
     },
     {
-        "id": "test2",
+        "id": "22222222-2222-4222-8222-222222222222",
         "createdAt": now,
         "userId": "user1_id",
         "userIdentifier": "user1",

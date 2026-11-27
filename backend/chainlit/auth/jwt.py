@@ -1,5 +1,6 @@
 import hashlib
 import os
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -29,6 +30,7 @@ def create_jwt(data: User) -> str:
             "iat": datetime.now(timezone.utc),  # Add issued at time
             "iss": JWT_ISSUER,
             "aud": JWT_AUDIENCE,
+            "jti": secrets.token_urlsafe(18),
         }
     )
 
@@ -62,7 +64,8 @@ def decode_jwt(token: str) -> User:
             audiences = [audiences]
         if not isinstance(audiences, list) or JWT_AUDIENCE not in audiences:
             raise pyjwt.InvalidAudienceError("Invalid audience")
-    del decoded["exp"]
+    decoded.pop("exp", None)
+    decoded.pop("jti", None)
     user = redact_sensitive_metadata(User(**decoded))
     assert user is not None
     return user

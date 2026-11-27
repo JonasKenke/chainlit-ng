@@ -1,6 +1,5 @@
-"""Scheduler worker execution tests."""
-
-from unittest.mock import AsyncMock
+import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -81,6 +80,39 @@ async def test_run_executes_normal_callbacks_and_isolates_hook_failure(
     assert completion.status == "success_with_warnings"
     assert completion.lastThreadId
     assert hook.await_args.args[0].outputMessages == ["answer"]
+
+
+@pytest.mark.asyncio
+async def test_run_sends_the_prompt_before_on_message(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    layer.complete_scheduled_task_run.return_value = True
+    prompt = Mock()
+    prompt.send = AsyncMock()
+    prompt_cls = Mock(return_value=prompt)
+    observed = {}
+
+    async def on_message(_message):
+        observed["sends"] = prompt.send.await_count
+
+    config.code.on_chat_start = None
+    config.code.on_message = AsyncMock(side_effect=on_message)
+    config.code.scheduled_task_after_hooks = {}
+    monkeypatch.setattr("chainlit.scheduler.Message", prompt_cls)
+    old = (config.code.on_chat_start, config.code.on_message)
+    try:
+        await ScheduledTaskWorker(layer).run_task(task)
+    finally:
+        config.code.on_chat_start, config.code.on_message = old
+
+    prompt_cls.assert_called_once()
+    assert prompt_cls.call_args.kwargs["content"] == "hello"
+    assert prompt_cls.call_args.kwargs["type"] == "user_message"
+    prompt.send.assert_awaited_once()
+    assert observed["sends"] == 1
 
 
 @pytest.mark.asyncio
@@ -172,3 +204,54 @@ async def test_run_failure_still_completes_and_runs_hooks(task, monkeypatch):
     completion = layer.complete_scheduled_task_run.await_args.args[2]
     assert completion.status == "failure"
     assert completion.lastError == "Scheduled task execution failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "renewals",
+    [
+        [False],
+        [RuntimeError("renewal failed")],
+        [True, True, True, False],
+    ],
+)
+async def test_lease_loss_stops_execution_before_hooks(task, monkeypatch, renewals):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.side_effect = renewals
+    started = asyncio.Event()
+    message = AsyncMock()
+    hook = AsyncMock()
+
+    async def slow_message(_message):
+        started.set()
+        await asyncio.sleep(2)
+
+    message.side_effect = slow_message
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
+    config.code.on_chat_start = None
+    config.code.on_message = message
+    config.code.scheduled_task_after_hooks = {
+        "notify": {"name": "notify", "default": True, "callback": hook}
+    }
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    worker = ScheduledTaskWorker(layer, lease_seconds=0.01)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await worker.run_task(task)
+    finally:
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
+
+    assert started.is_set() is (len(renewals) > 3)
+    hook.assert_not_awaited()
+    layer.complete_scheduled_task_run.assert_not_awaited()

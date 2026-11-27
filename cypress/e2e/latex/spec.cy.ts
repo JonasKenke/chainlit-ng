@@ -11,7 +11,7 @@ describe('LaTeX', () => {
     cy.visit('/');
     cy.get('link[rel="stylesheet"][href*="katex"]')
       .should('have.attr', 'href')
-      .and('include', 'katex@0.16.47/dist/katex.min.css');
+      .and('include', 'katex@0.18.2/dist/katex.min.css');
   });
 
   it('renders \\(...\\) and \\[...\\] delimiters and keeps dollar math', () => {

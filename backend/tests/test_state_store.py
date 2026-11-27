@@ -171,6 +171,30 @@ async def test_lock_released_after_context_exits(store):
     assert acquired is True
 
 
+async def test_lock_renewal_preserves_ownership(store):
+    lock = store.lock("renewable", ttl=0.05)
+    await lock.__aenter__()
+    try:
+        await asyncio.sleep(0.03)
+        assert await lock.renew()
+        await asyncio.sleep(0.03)
+        with pytest.raises(LockNotAcquired):
+            async with store.lock("renewable", ttl=0.05):
+                pass
+    finally:
+        await lock.__aexit__(None, None, None)
+
+
+async def test_lock_renewal_rejects_another_owner(store):
+    owner = store.lock("renewable", ttl=10)
+    other = store.lock("renewable", ttl=10)
+    await owner.__aenter__()
+    try:
+        assert await other.renew() is False
+    finally:
+        await owner.__aexit__(None, None, None)
+
+
 async def test_publish_reaches_subscriber(store):
     received = []
 

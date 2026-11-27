@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  MCP_STORAGE_KEY,
+  clearStoredMcps,
+  getAnonymousMcpPrincipal,
+  getMcpPrincipal,
+  migrateLegacyMcpStorage,
   parseStoredMcps,
+  readStoredMcps,
   sanitizeMcpUrl,
-  serializeStoredMcps
+  serializeStoredMcps,
+  writeStoredMcps
 } from '../src/mcpStorage';
 
 const tools = [{ name: 'search' }];
@@ -316,5 +324,119 @@ describe('sanitizeMcpUrl', () => {
   it('returns undefined for invalid URLs', () => {
     expect(sanitizeMcpUrl('not a url')).toBeUndefined();
     expect(sanitizeMcpUrl(undefined)).toBeUndefined();
+  });
+});
+
+describe('principal-scoped MCP persistence', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('never restores one principal’s MCP URLs for another principal', () => {
+    const alice = getMcpPrincipal('http://localhost:8000', {
+      id: 'alice-id',
+      identifier: 'alice',
+      metadata: {}
+    });
+    const bob = getMcpPrincipal('http://localhost:8000', {
+      id: 'bob-id',
+      identifier: 'bob',
+      metadata: {}
+    });
+    const mcps = [
+      {
+        name: 'alice-private',
+        status: 'connected' as const,
+        isUserProvided: true,
+        clientType: 'sse' as const,
+        url: 'https://mcp.example.com/alice-path-token'
+      }
+    ];
+
+    writeStoredMcps(alice, mcps);
+
+    expect(readStoredMcps(bob)).toEqual([]);
+    expect(readStoredMcps(alice)[0].url).toBe(
+      'https://mcp.example.com/alice-path-token'
+    );
+    expect(localStorage.getItem(MCP_STORAGE_KEY)).toBeNull();
+
+    clearStoredMcps(alice);
+    expect(readStoredMcps(alice)).toEqual([]);
+  });
+
+  it('drops legacy global entries instead of assigning them to a principal', () => {
+    localStorage.setItem(
+      MCP_STORAGE_KEY,
+      serializeStoredMcps([
+        {
+          name: 'legacy',
+          status: 'connected',
+          isUserProvided: true,
+          clientType: 'sse',
+          url: 'https://mcp.example.com/legacy-token'
+        }
+      ])
+    );
+
+    expect(
+      readStoredMcps(
+        getMcpPrincipal('http://localhost:8000', {
+          id: 'bob-id',
+          identifier: 'bob',
+          metadata: {}
+        })
+      )
+    ).toEqual([]);
+    expect(localStorage.getItem(MCP_STORAGE_KEY)).not.toBeNull();
+  });
+
+  it('migrates a legacy entry to the anonymous principal with sanitized values', () => {
+    localStorage.setItem(
+      MCP_STORAGE_KEY,
+      JSON.stringify([
+        {
+          name: 'legacy',
+          status: 'connected',
+          clientType: 'sse',
+          url: 'https://user:pass@mcp.example.com/path?token=secret#frag',
+          headers: { Authorization: 'Bearer header-secret' },
+          tools: [{ name: 'search' }]
+        }
+      ])
+    );
+    const anonymous = getAnonymousMcpPrincipal('http://localhost:8000');
+
+    migrateLegacyMcpStorage(anonymous);
+
+    expect(localStorage.getItem(MCP_STORAGE_KEY)).toBeNull();
+    expect(readStoredMcps(anonymous)).toEqual([
+      {
+        name: 'legacy',
+        tools: [],
+        status: 'connected',
+        isUserProvided: true,
+        clientType: 'sse',
+        url: 'https://mcp.example.com/path'
+      }
+    ]);
+  });
+
+  it('does not overwrite a scoped entry that already exists', () => {
+    const anonymous = getAnonymousMcpPrincipal('http://localhost:8000');
+    writeStoredMcps(anonymous, [
+      { name: 'current', status: 'connected', type: 'sse' }
+    ]);
+    localStorage.setItem(
+      MCP_STORAGE_KEY,
+      serializeStoredMcps([
+        { name: 'legacy', status: 'connected', type: 'sse' }
+      ])
+    );
+
+    migrateLegacyMcpStorage(anonymous);
+
+    expect(localStorage.getItem(MCP_STORAGE_KEY)).toBeNull();
+    expect(readStoredMcps(anonymous).map((mcp) => mcp.name)).toEqual([
+      'current'
+    ]);
   });
 });

@@ -146,6 +146,7 @@ class DynamoDBDataLayer(BaseDataLayer):
                 "PK": {"S": f"USER#{identifier}"},
                 "SK": {"S": "USER"},
             },
+            ConsistentRead=True,
         )
 
         if "Item" not in response:
@@ -163,29 +164,90 @@ class DynamoDBDataLayer(BaseDataLayer):
     async def create_user(self, user: "User") -> Optional["PersistedUser"]:
         _logger.info("DynamoDB: create_user user.identifier=%s", user.identifier)
 
-        ts = self._get_current_timestamp()
-        metadata: Dict[Any, Any] = user.metadata  # type: ignore
+        for _attempt in range(2):
+            existing = await self._get_user(user.identifier)
+            existing_metadata = (
+                existing.metadata
+                if existing and isinstance(existing.metadata, dict)
+                else {}
+            )
+            existing_provider = existing_metadata.get("provider")
+            metadata: Dict[Any, Any] = dict(user.metadata or {})
+            provider = metadata.get("provider")
 
-        item = {
-            "PK": f"USER#{user.identifier}",
-            "SK": "USER",
-            "id": user.identifier,
-            "identifier": user.identifier,
-            "metadata": metadata,
-            "createdAt": ts,
-        }
+            if existing_provider and not provider:
+                # A credential/header login must not erase the provider marker
+                # needed to prevent a later cross-provider identity merge.
+                metadata["provider"] = existing_provider
+                provider = existing_provider
+            if (
+                existing
+                and provider
+                and existing_provider
+                and provider != existing_provider
+            ):
+                return None
 
-        self.client.put_item(
+            stable_id = existing.id if existing else user.identifier
+            ts = existing.createdAt if existing else self._get_current_timestamp()
+            item = {
+                "PK": f"USER#{user.identifier}",
+                "SK": "USER",
+                "id": stable_id,
+                "identifier": user.identifier,
+                "metadata": metadata,
+                "createdAt": ts,
+            }
+            put_args: Dict[str, Any] = {}
+            if provider:
+                item["provider"] = provider
+                put_args.update(
+                    ConditionExpression=(
+                        "attribute_not_exists(PK) OR attribute_not_exists(#provider) "
+                        "OR #provider = :provider"
+                    ),
+                    ExpressionAttributeNames={"#provider": "provider"},
+                    ExpressionAttributeValues={":provider": {"S": str(provider)}},
+                )
+
+            try:
+                self.client.put_item(
+                    TableName=self.table_name,
+                    Item=self._serialize_item(item),
+                    **put_args,
+                )
+            except ClientError as exc:
+                if (
+                    exc.response.get("Error", {}).get("Code")
+                    != "ConditionalCheckFailedException"
+                ):
+                    raise
+                continue
+
+            return PersistedUser(
+                id=stable_id,
+                identifier=user.identifier,
+                createdAt=ts,
+                metadata=metadata,
+            )
+
+        return None
+
+    async def _thread_is_owned_by(self, thread_id: str, user_id: str) -> bool:
+        response = self.client.get_item(
             TableName=self.table_name,
-            Item=self._serialize_item(item),
+            Key={
+                "PK": {"S": f"THREAD#{thread_id}"},
+                "SK": {"S": "THREAD"},
+            },
+            ProjectionExpression="userId",
+            ConsistentRead=True,
         )
-
-        return PersistedUser(
-            id=user.identifier,
-            identifier=user.identifier,
-            createdAt=ts,
-            metadata=metadata,
-        )
+        item = response.get("Item")
+        if not item:
+            return False
+        owner = self._deserialize_item(item).get("userId")
+        return owner is not None and str(owner) == str(user_id)
 
     @staticmethod
     def _parse_feedback_id(feedback_id: str) -> Optional[tuple[str, str]]:
@@ -254,6 +316,7 @@ class DynamoDBDataLayer(BaseDataLayer):
 
     @queue_until_user_message()
     async def create_element(self, element: "Element"):
+        await self._ensure_thread_not_deleted(element.thread_id)
         _logger.info(
             "DynamoDB: create_element thread=%s step=%s type=%s",
             element.thread_id,
@@ -363,6 +426,7 @@ class DynamoDBDataLayer(BaseDataLayer):
 
     @queue_until_user_message()
     async def create_step(self, step_dict: "StepDict"):
+        await self._ensure_thread_not_deleted(step_dict.get("threadId"))
         _logger.info(
             "DynamoDB: create_step thread=%s step=%s",
             step_dict.get("threadId"),
@@ -715,6 +779,8 @@ class DynamoDBDataLayer(BaseDataLayer):
         keys: List[Dict[str, Any]] = []
         deleted_threads = 0
         for thread_id in thread_ids:
+            if not await self._thread_is_owned_by(thread_id, user_id):
+                continue
             thread_items = await self._query_thread_items(thread_id)
             # A stale GSI row can outlive its base-table partition; only count
             # threads whose THREAD marker is still there.
@@ -881,6 +947,27 @@ class DynamoDBDataLayer(BaseDataLayer):
         metadata: Optional[Dict] = None,
         tags: Optional[List[str]] = None,
     ):
+        from chainlit.approval import (
+            ThreadDeletedError,
+            is_thread_deleted_across_workers,
+            thread_metadata_lock,
+        )
+
+        async with thread_metadata_lock(thread_id):
+            if await is_thread_deleted_across_workers(thread_id):
+                raise ThreadDeletedError(f"Thread {thread_id} has been deleted")
+            return await self._update_thread_unlocked(
+                thread_id, name, user_id, metadata, tags
+            )
+
+    async def _update_thread_unlocked(
+        self,
+        thread_id: str,
+        name: Optional[str] = None,
+        user_id: Optional[str] = None,
+        metadata: Optional[Dict] = None,
+        tags: Optional[List[str]] = None,
+    ):
         _logger.info("DynamoDB: update_thread thread=%s userId=%s", thread_id, user_id)
         _logger.debug(
             "DynamoDB: update_thread name=%s tags=%s metadata=%s", name, tags, metadata
@@ -961,6 +1048,8 @@ class DynamoDBDataLayer(BaseDataLayer):
         favorite_steps: List[Dict[str, Any]] = []
 
         for thread_id in thread_ids:
+            if not await self._thread_is_owned_by(thread_id, user_id):
+                continue
             t_query_args: Dict[str, Any] = {
                 "TableName": self.table_name,
                 "KeyConditionExpression": "#pk = :pk AND begins_with(#sk, :sk_prefix)",

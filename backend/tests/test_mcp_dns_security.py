@@ -15,6 +15,12 @@ from chainlit.mcp import (
     make_mcp_http_client_factory,
     validate_mcp_headers,
 )
+from chainlit.mcp_oauth import (
+    OAUTH_ROLE,
+    OAUTH_ROLE_EXTENSION,
+    OriginAllowlist,
+    oauth_request_guard,
+)
 
 
 class AsyncBody(httpx2.AsyncByteStream):
@@ -500,3 +506,32 @@ async def test_https_preserves_host_and_sni_while_pinning(
     assert sent[0].headers["host"] == "mcp.example.com"
     assert sent[0].headers["authorization"] == "Bearer user-token"
     assert sent[0].extensions["sni_hostname"] == "mcp.example.com"
+
+
+async def test_oauth_requests_use_the_dns_pinned_transport(
+    dns, local_network, local_server: LocalMcpServer
+):
+    answers, calls = dns
+    answers["localhost"] = ["127.0.0.1"]
+    blocked: list[McpDestinationError] = []
+    guard = oauth_request_guard(
+        "https://mcp.example.com/mcp",
+        OriginAllowlist(["http://localhost"]),
+    )
+
+    async def mark_oauth(request: httpx2.Request) -> None:
+        request.extensions[OAUTH_ROLE_EXTENSION] = OAUTH_ROLE
+
+    client = make_mcp_http_client_factory(
+        on_blocked=blocked.append,
+        request_hooks=[mark_oauth, guard],
+    )()
+    try:
+        with pytest.raises(McpDestinationError, match="non-public address"):
+            await client.get("http://localhost/token")
+    finally:
+        await client.aclose()
+
+    assert calls[0][0] == "localhost"
+    assert local_server.requests == []
+    assert len(blocked) == 1

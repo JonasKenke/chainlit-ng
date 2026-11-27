@@ -9,8 +9,10 @@ async def on_chat_start():
 @cl.on_message
 async def on_message(msg: cl.Message):
     if cl.context.session.client_type == "copilot":
-        if msg.type == "system_message":
-            await cl.Message(content=f"System message received: {msg.content}").send()
+        if msg.content == "Hello World!":
+            # Client messages are always user turns; the host's forged
+            # system_message arrives as a normal user message.
+            await cl.Message(content=f"Received user message: {msg.content}").send()
             return
 
         fn = cl.CopilotFunction(name="test", args={"msg": msg.content})

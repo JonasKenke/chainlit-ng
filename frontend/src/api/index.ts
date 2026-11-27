@@ -1,6 +1,12 @@
 import getRouterBasename from '@/lib/router';
-import { ChainlitAPI, ClientError } from '@chainlit-ng/react-client';
+import {
+  ChainlitAPI,
+  ClientError,
+  clearStoredMcps
+} from '@chainlit-ng/react-client';
 import { toast } from 'sonner';
+
+import { clearPersistedUserEnv } from '@/state/store';
 
 const devServer =
   (import.meta.env.VITE_API_URL || 'http://localhost:8000') +
@@ -13,6 +19,8 @@ const serverUrl = new URL(url);
 const httpEndpoint = serverUrl.toString();
 
 const on401 = () => {
+  clearPersistedUserEnv();
+  clearStoredMcps();
   if (window.location.pathname !== getRouterBasename() + '/login') {
     // The credentials aren't correct, remove the token and redirect to login
     window.location.href = getRouterBasename() + '/login';

@@ -54,6 +54,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Disable production frontend and React-client source maps. Set
   `CHAINLIT_SOURCEMAP=1` for a local frontend debugging build; the React-client
   `dev` build also retains maps.
+- Block SVG SMIL mutation elements in raw Markdown HTML and scope persisted
+  user API keys to the authenticated principal, clearing them on 401/logout.
+- Apply DNS-pinned private-address denial to MCP OAuth requests and enforce
+  literal query restrictions in query-bearing MCP URL allowlist entries.
+- Key new Discord and Teams identities by immutable platform account IDs while
+  preserving matching legacy rows; stream and cap platform attachment counts,
+  per-file bytes, aggregate bytes, and concurrency.
+- Restrict Python source distributions to intended source, test, metadata, and
+  built-asset files, excluding local notes, keys, audit files, and source maps.
+- Reject revoked JWT exchanges, issue unique token IDs, serialize first-login
+  provider identity creation, and fail authentication closed on persistence errors.
+- Enforce a renewable thread-wide execution gate for messages, actions, window
+  callbacks, audio, chat startup, and platform integrations; cancel chat-start
+  tasks during teardown and prevent deleted threads from being recreated.
+- Supervise scheduled-task leases and stop callbacks/hooks when ownership is lost.
+- Bound request bodies before FastAPI parsing, authenticate before multipart
+  upload parsing, and enforce streamed upload byte limits.
+- Budget ask-file uploads per prompt, so consecutive prompts that share a parent
+  step each keep their own `max_files` allowance.
+- Revalidate JWT expiry and revocation for live socket events and supervised
+  session watchdogs; rotate restored sessions to the latest validated token.
+- Use strongly consistent DynamoDB user reads, conditional provider-safe user
+  writes, and strong ownership checks for GSI-derived favorites and deletion.
+- Prevent bulk thread deletion from being undone by live socket writes through
+  persisted tombstones and session invalidation.
+- Disable shared caching for private and revocable prompt, skill, version, and
+  scheduled-task responses.
+- Scope persisted MCP URLs to the server origin and authenticated principal,
+  migrate the legacy global entry once in auth-disabled deployments, clear
+  entries on 401 and logout (other principals' entries stay scoped), and gate
+  auto-reconnect on scoped state readiness.
+- Upgrade OpenTelemetry, KaTeX, glob, minimatch, and OAuthLib to versions
+  without known advisories.
+- Reject cross-origin state-changing HTTP requests centrally, including under
+  wildcard non-credentialed CORS.
+- Process Slack public/group messages only through explicit bot mentions and
+  keep shared Slack/Teams conversations from transferring thread ownership.
+- Apply the element MIME type when naming URL-backed Teams attachments.
+- Echo backend window messages in embedded frames even when the browser reports
+  a self-referential parent window, while still suppressing top-level echo.
 
 ### Inherited from 2.12
 

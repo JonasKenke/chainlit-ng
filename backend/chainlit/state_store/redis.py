@@ -28,6 +28,13 @@ end
 return added
 """
 
+_RENEW_LOCK_SCRIPT = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("pexpire", KEYS[1], ARGV[2])
+end
+return 0
+"""
+
 _RELEASE_LOCK_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
@@ -70,6 +77,16 @@ class _RedisLock(AbstractAsyncContextManager[None]):
             if remaining <= 0:
                 raise LockNotAcquired(f"Lock {self._key!r} is held")
             await asyncio.sleep(min(0.01, remaining))
+
+    async def renew(self) -> bool:
+        renewed = await self._store._redis.eval(
+            _RENEW_LOCK_SCRIPT,
+            1,
+            self._key,
+            self._token,
+            self._ttl_ms,
+        )
+        return bool(renewed)
 
     async def __aexit__(self, *exc_info: Any) -> None:
         await self._store._redis.eval(_RELEASE_LOCK_SCRIPT, 1, self._key, self._token)

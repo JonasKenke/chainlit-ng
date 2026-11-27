@@ -939,3 +939,30 @@ async def test_share_and_add_are_rejected_without_authentication(api, data_layer
     assert toggled.status_code == 403
     assert added.status_code == 403
     assert (await data_layer.get_prompt(owned["id"]))["isShared"] is False
+
+
+async def test_prompt_version_reads_are_not_cacheable(
+    api: AsyncClient, data_layer: SQLAlchemyDataLayer
+):
+    prompt = await create_row(data_layer, shared=True)
+    prompt = await update_row(data_layer, prompt, content="body v2")
+    head = (await data_layer.list_prompt_versions(prompt["id"]))[0]
+    paths = [
+        "/project/prompts",
+        "/project/prompts/updates",
+        f"/project/prompts/{prompt['id']}/versions",
+        f"/project/prompts/{prompt['id']}/versions/{head['id']}",
+        f"/project/prompts/{prompt['id']}/diff",
+        f"/project/prompt/share/{prompt['id']}",
+        f"/project/prompt/share/{prompt['id']}/versions",
+        f"/project/prompt/share/{prompt['id']}/versions/{head['id']}",
+    ]
+
+    with acting_as(OWNER):
+        for path in paths:
+            params = (
+                {"from": "local", "to": head["id"]} if path.endswith("/diff") else {}
+            )
+            response = await api.get(path, params=params)
+            assert response.status_code == 200, path
+            assert "no-store" in response.headers.get("cache-control", ""), path

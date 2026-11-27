@@ -13,8 +13,17 @@ export * from './context';
 export * from './constants';
 export * from './state';
 export * from './threadHistoryRequests';
-export { sanitizeMcpUrl } from './mcpStorage';
-export { getParentWindowOrigin, isTrustedMessageOrigin } from './windowMessage';
+export {
+  clearStoredMcps,
+  getAnonymousMcpPrincipal,
+  getMcpPrincipal,
+  sanitizeMcpUrl
+} from './mcpStorage';
+export {
+  getParentWindowOrigin,
+  isEmbeddedWindow,
+  isTrustedMessageOrigin
+} from './windowMessage';
 export {
   mergePromptUpdates,
   promptErrorCode,

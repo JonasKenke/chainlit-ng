@@ -58,6 +58,17 @@ class BaseDataLayer(ABC):
     ) -> str:
         pass
 
+    async def _ensure_thread_not_deleted(self, thread_id: Optional[str]) -> None:
+        if not thread_id:
+            return
+        from chainlit.approval import (
+            ThreadDeletedError,
+            is_thread_deleted_across_workers,
+        )
+
+        if await is_thread_deleted_across_workers(thread_id):
+            raise ThreadDeletedError(f"Thread {thread_id} has been deleted")
+
     @queue_until_user_message()
     @abstractmethod
     async def create_element(self, element: "Element"):

@@ -1,4 +1,3 @@
-import asyncio
 import os
 import re
 import uuid
@@ -15,10 +14,12 @@ from chainlit.approval import guard_pending_approval
 from chainlit.config import config
 from chainlit.context import ChainlitContext, HTTPSession, context, context_var
 from chainlit.data import get_data_layer
-from chainlit.element import Element, ElementDict
+from chainlit.element import ElementDict
 from chainlit.emitter import BaseChainlitEmitter
 from chainlit.logger import logger
 from chainlit.message import Message, StepDict
+from chainlit.platform_files import PlatformAttachment, download_platform_files
+from chainlit.thread_execution import queued_thread_execution
 from chainlit.types import Feedback
 from chainlit.user import PersistedUser, User
 from chainlit.user_session import user_session
@@ -252,50 +253,20 @@ async def fetch_message_history(
         raise Exception(f"Failed to fetch messages: {result['error']}")
 
 
-async def download_slack_file(url, token):
-    headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient() as client:
-        response = await client.get(url, headers=headers)
-        if response.status_code == 200:
-            return response.content
-        else:
-            return None
-
-
 async def download_slack_files(session: HTTPSession, files, token):
-    download_coros = [
-        download_slack_file(file.get("url_private"), token) for file in files
-    ]
-    file_bytes_list = await asyncio.gather(*download_coros)
-    file_refs = []
-    for idx, file_bytes in enumerate(file_bytes_list):
-        if file_bytes:
-            name = files[idx].get("name")
-            mime_type = files[idx].get("mimetype")
-            file_ref = await session.persist_file(
-                name=name, mime=mime_type, content=file_bytes
-            )
-            file_refs.append(file_ref)
-
-    files_dicts = [
-        session.files[file["id"]] for file in file_refs if file["id"] in session.files
-    ]
-
-    elements = [
-        Element.from_dict(
-            {
-                "id": file["id"],
-                "name": file["name"],
-                "path": str(file["path"]),
-                "chainlitKey": file["id"],
-                "display": "inline",
-                "type": Element.infer_type_from_mime(file["type"]),
-            }
+    attachments = [
+        PlatformAttachment(
+            url=file.get("url_private") or "",
+            name=file.get("name") or "attachment",
+            mime=file.get("mimetype") or "application/octet-stream",
         )
-        for file in files_dicts
+        for file in files
     ]
-
-    return elements
+    return await download_platform_files(
+        session,
+        attachments,
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
 
 async def add_reaction_if_enabled(event, emoji: str = "eyes"):
@@ -317,6 +288,25 @@ async def process_slack_message(
     thread_ts: Optional[str] = None,
 ):
     await guard_pending_approval(thread_id)
+    async with queued_thread_execution(thread_id):
+        await _process_slack_message_locked(
+            event,
+            say,
+            thread_id,
+            thread_name,
+            bind_thread_to_user,
+            thread_ts,
+        )
+
+
+async def _process_slack_message_locked(
+    event,
+    say,
+    thread_id: str,
+    thread_name: Optional[str] = None,
+    bind_thread_to_user=False,
+    thread_ts: Optional[str] = None,
+):
     await add_reaction_if_enabled(event)
 
     slack_user_id = event.get("user")
@@ -409,9 +399,13 @@ async def handle_app_mentions(event, say):
 
 @slack_app.event("message")
 async def handle_message(message, say):
-    # Ignore bot/workflow messages in DMs — only human messages should be
-    # processed here. Workflow mentions are handled via app_mention instead.
-    if message.get("bot_id") or message.get("subtype") == "bot_message":
+    # Public/group messages must arrive through app_mention so an ordinary
+    # channel member cannot invoke model/tool callbacks without addressing the bot.
+    if (
+        message.get("bot_id")
+        or message.get("subtype") not in (None, "thread_broadcast", "file_share")
+        or message.get("channel_type") != "im"
+    ):
         return
 
     thread_ts = message.get("thread_ts", message["ts"])

@@ -81,7 +81,6 @@ describe('Skills', () => {
     row('imported-one').within(() => {
       cy.contains('Imported').should('be.visible');
       cy.contains('skill-import.md').should('be.visible');
-      cy.contains('Disabled. Review before enabling.').should('be.visible');
       cy.get('[role="switch"]').should('have.attr', 'aria-checked', 'false');
       cy.get('[role="switch"]').should(
         'have.attr',

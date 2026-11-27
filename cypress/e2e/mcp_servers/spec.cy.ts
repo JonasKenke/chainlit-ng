@@ -117,7 +117,10 @@ describe('MCP named servers', () => {
       .should('not.exist');
 
     cy.window().should((win) => {
-      const stored = JSON.parse(win.localStorage.getItem(STORAGE_KEY) || '[]');
+      expect(win.localStorage.getItem(STORAGE_KEY)).to.be.null;
+      const principal = `${win.location.origin}\u0000anonymous`;
+      const scopedKey = `${STORAGE_KEY}:${encodeURIComponent(principal)}`;
+      const stored = JSON.parse(win.localStorage.getItem(scopedKey) || '[]');
       expect(stored).to.have.length(1);
       expect(stored[0]).to.include({ name: 'legacy-stdio', type: 'stdio' });
       expect(stored[0]).to.not.have.property('command');

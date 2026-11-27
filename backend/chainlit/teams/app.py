@@ -1,4 +1,3 @@
-import asyncio
 import base64
 import mimetypes
 import os
@@ -6,13 +5,10 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Union
 
-import filetype
-
 if TYPE_CHECKING:
     from botbuilder.core import TurnContext
     from botbuilder.schema import Activity
 
-import httpx
 from botbuilder.core import (
     BotFrameworkAdapter,
     BotFrameworkAdapterSettings,
@@ -33,10 +29,12 @@ from chainlit.approval import guard_pending_approval
 from chainlit.config import config
 from chainlit.context import ChainlitContext, HTTPSession, context, context_var
 from chainlit.data import get_data_layer
-from chainlit.element import Element, ElementDict
+from chainlit.element import ElementDict
 from chainlit.emitter import BaseChainlitEmitter
 from chainlit.logger import logger
 from chainlit.message import Message, StepDict
+from chainlit.platform_files import PlatformAttachment, download_platform_files
+from chainlit.thread_execution import queued_thread_execution
 from chainlit.types import Feedback
 from chainlit.user import PersistedUser, User
 from chainlit.user_session import user_session
@@ -53,7 +51,7 @@ class TeamsEmitter(BaseChainlitEmitter):
 
         persisted_file = self.session.files.get(element_dict.get("chainlitKey") or "")
         attachment: Optional[Attachment] = None
-        mime: Optional[str] = None
+        mime: Optional[str] = element_dict.get("mime")
 
         element_name: str = element_dict.get("name", "Untitled")
 
@@ -63,7 +61,6 @@ class TeamsEmitter(BaseChainlitEmitter):
                 element_name += file_extension
 
         if persisted_file:
-            mime = element_dict.get("mime")
             with open(persisted_file["path"], "rb") as file:
                 dencoded_string = base64.b64encode(file.read()).decode()
                 content_url = f"data:{mime};base64,{dencoded_string}"
@@ -159,13 +156,20 @@ async def get_user(teams_user: ChannelAccount):
         "name": teams_user.name,
         "id": teams_user.id,
     }
-    user = User(identifier=USER_PREFIX + str(teams_user.name), metadata=metadata)
+    tenant_id = os.environ.get("TEAMS_APP_TENANT_ID")
+    subject = f"{tenant_id}:{teams_user.id}" if tenant_id else str(teams_user.id)
+    user = User(identifier=f"teams:{subject}", metadata=metadata)
 
     users_by_teams_id[teams_user.id] = user
 
     if data_layer := get_data_layer():
         try:
-            persisted_user = await data_layer.create_user(user)
+            legacy = await data_layer.get_user(f"{USER_PREFIX}{teams_user.name}")
+            if legacy and str(legacy.metadata.get("id")) == str(teams_user.id):
+                legacy.metadata = metadata
+                persisted_user = await data_layer.create_user(legacy)
+            else:
+                persisted_user = await data_layer.create_user(user)
             if persisted_user:
                 users_by_teams_id[teams_user.id] = persisted_user
         except Exception as e:
@@ -174,58 +178,23 @@ async def get_user(teams_user: ChannelAccount):
     return users_by_teams_id[teams_user.id]
 
 
-async def download_teams_file(url: str):
-    async with httpx.AsyncClient() as client:
-        response = await client.get(url)
-        if response.status_code == 200:
-            return response.content
-        else:
-            return None
-
-
 async def download_teams_files(
     session: HTTPSession, attachments: Optional[List[Attachment]] = None
 ):
-    if not attachments:
-        return []
-
-    attachments = [
-        attachment for attachment in attachments if isinstance(attachment.content, dict)
-    ]
-    download_coros = [
-        download_teams_file(attachment.content.get("downloadUrl"))
-        for attachment in attachments
-    ]
-    file_bytes_list = await asyncio.gather(*download_coros)
-    file_refs = []
-    for idx, file_bytes in enumerate(file_bytes_list):
-        if file_bytes:
-            name = attachments[idx].name
-            mime_type = filetype.guess_mime(file_bytes) or "application/octet-stream"
-            file_ref = await session.persist_file(
-                name=name, mime=mime_type, content=file_bytes
+    files = []
+    for attachment in attachments or []:
+        if not isinstance(attachment.content, dict):
+            continue
+        content = attachment.content
+        files.append(
+            PlatformAttachment(
+                url=content.get("downloadUrl") or "",
+                name=attachment.name or "attachment",
+                mime=content.get("contentType") or "application/octet-stream",
+                detect_mime=True,
             )
-            file_refs.append(file_ref)
-
-    files_dicts = [
-        session.files[file["id"]] for file in file_refs if file["id"] in session.files
-    ]
-
-    elements = [
-        Element.from_dict(
-            {
-                "id": file["id"],
-                "name": file["name"],
-                "path": str(file["path"]),
-                "chainlitKey": file["id"],
-                "display": "inline",
-                "type": Element.infer_type_from_mime(file["type"]),
-            }
         )
-        for file in files_dicts
-    ]
-
-    return elements
+    return await download_platform_files(session, files)
 
 
 def clean_content(activity: Activity):
@@ -246,7 +215,15 @@ async def process_teams_message(
         )
     )
     await guard_pending_approval(thread_id)
+    async with queued_thread_execution(thread_id):
+        await _process_teams_message_locked(turn_context, thread_id, thread_name)
 
+
+async def _process_teams_message_locked(
+    turn_context: TurnContext,
+    thread_id: str,
+    thread_name: str,
+):
     user = await get_user(turn_context.activity.from_property)
 
     text = clean_content(turn_context.activity)
@@ -288,12 +265,15 @@ async def process_teams_message(
 
     if data_layer := get_data_layer():
         if isinstance(user, PersistedUser):
+            conversation_type = str(
+                getattr(turn_context.activity.conversation, "conversation_type", "")
+            ).lower()
             try:
                 await data_layer.update_thread(
                     thread_id=thread_id,
                     name=thread_name,
                     metadata=ctx.session.to_persistable(),
-                    user_id=user.id,
+                    user_id=user.id if conversation_type == "personal" else None,
                 )
             except Exception as e:
                 logger.error(f"Error updating thread: {e}")
