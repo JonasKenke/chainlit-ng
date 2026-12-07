@@ -767,7 +767,7 @@ def test_uncapable_feedback_layer_fails_closed_for_existing_ids(
     feedback_layer.upsert_feedback.assert_not_awaited()
 
 
-def test_anonymous_shared_thread_is_reachable_and_share_safe(
+def test_shared_thread_requires_login_and_share_is_safe(
     client, feedback_layer, monkeypatch
 ):
     monkeypatch.setattr("chainlit.auth.require_login", lambda: True)
@@ -792,12 +792,16 @@ def test_anonymous_shared_thread_is_reachable_and_share_safe(
         ],
     }
 
+    anonymous = client.get("/project/share/thread-1")
+    assert anonymous.status_code == 401
+    feedback_layer.get_thread.assert_not_called()
+
+    as_user(BOB)
     response = client.get("/project/share/thread-1")
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["userId"] is None
-    assert body["userIdentifier"] is None
+    assert body["metadata"] == {"is_shared": True}
     element = body["elements"][0]
     assert "objectKey" not in element
     assert "PK" not in element

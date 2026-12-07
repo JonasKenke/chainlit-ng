@@ -50,5 +50,5 @@ def test_slack_http_route_registered(monkeypatch):
 
     assert any(
         route.path == "/slack/events" and "POST" in route.methods
-        for route in server.router.routes
+        for route in [*server.router.routes, *server.public_router.routes]
     ), "Slack HTTP handler route was not registered"

@@ -26,8 +26,8 @@ declare global {
 function App() {
   const { config } = useConfig();
   const routerBasename = getRouterBasename().replace(/\/$/, '');
-  // Shared prompts and skills are public, so their standalone pages must not
-  // wait for login.
+  // Shared prompts and skills are capability links in no-auth deployments;
+  // login-gated deployments require the caller to authenticate first.
   const isPublicShare =
     window.location.pathname.startsWith(`${routerBasename}/prompt/`) ||
     window.location.pathname.startsWith(`${routerBasename}/skill/`);

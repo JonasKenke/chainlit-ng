@@ -55,6 +55,7 @@ async def api(data_layer, monkeypatch):
     app = FastAPI()
     app.include_router(server_mod.skills_router)
     app.include_router(server_mod.router)
+    app.include_router(server_mod.public_router)
     monkeypatch.setattr(server_mod, "get_data_layer", lambda: data_layer)
     app.dependency_overrides[get_current_user] = lambda: OWNER
     async with httpx.AsyncClient(

@@ -34,9 +34,10 @@ attacked.
 
 ## 2. Actors
 
-- **Anonymous visitor**: can reach unauthenticated routes, `/project/share/*`,
-  `/project/prompt/share/*`, `/health`, static assets, and the socket handshake in
-  no-auth deployments.
+- **Anonymous visitor**: can reach unauthenticated routes, `/health`, static
+  assets, and the socket handshake in no-auth deployments. Shared thread,
+  prompt, and skill reads are anonymous only when login is not required; with
+  login required they answer `401` without a valid session.
 - **Authenticated user (tenant A)**: has a valid JWT cookie or bearer token. The
   tenant boundary is the `user.identifier` / persisted `userId`.
 - **Other tenant (tenant B)**: authenticated, tries to read or mutate A's threads,
@@ -215,6 +216,12 @@ test asserting zero reads for an oversized upload.
 
 ## 6. Verified mitigations (keep these)
 
+- Private HTTP routes carry the authentication dependency once on the router, so
+  a handler that forgets `UserParam` still answers 401 when login is required.
+  Public surfaces live on an explicit public router (login, static assets,
+  health, SPA shell) and are pinned by `test_route_auth.py`. Shared thread,
+  prompt, and skill reads stay on the private routers and are anonymous only
+  when login is not required.
 - OAuth state cookie is checked with `hmac.compare_digest`; Azure hybrid verifies the
   `id_token` signature, audience, issuer and per-login nonce (KRE-29). Covered by the
   existing `test_cookie.py` / `test_server.py` matrix.

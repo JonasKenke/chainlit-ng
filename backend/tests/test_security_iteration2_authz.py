@@ -226,6 +226,7 @@ async def api(monkeypatch, store):
     app = FastAPI()
     app.include_router(server_mod.skills_router)
     app.include_router(server_mod.router)
+    app.include_router(server_mod.public_router)
     token = context_var.set(object())  # type: ignore[arg-type]
     try:
         async with httpx.AsyncClient(

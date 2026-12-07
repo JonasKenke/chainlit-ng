@@ -1,3 +1,4 @@
+import { loginRedirectUrl } from '@/lib/loginRedirect';
 import getRouterBasename from '@/lib/router';
 import {
   isTrustedMessageOrigin,
@@ -54,13 +55,18 @@ export default function AppWrapper() {
 
   if (!translationLoaded) return null;
 
+  const loginPath = `${getRouterBasename().replace(/\/+$/, '')}/login`;
+
   if (
     isReady &&
     !isAuthenticated &&
-    window.location.pathname !== getRouterBasename() + '/login' &&
-    window.location.pathname !== getRouterBasename() + '/login/callback'
+    window.location.pathname !== loginPath &&
+    window.location.pathname !== `${loginPath}/callback`
   ) {
-    window.location.href = getRouterBasename() + '/login';
+    window.location.href = loginRedirectUrl(
+      window.location.pathname,
+      window.location.search
+    );
   }
   return <App />;
 }

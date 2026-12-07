@@ -134,6 +134,7 @@ async def api(monkeypatch: pytest.MonkeyPatch, data_layer, store, tmp_path: Path
     )
     app.include_router(server_mod.skills_router)
     app.include_router(server_mod.router)
+    app.include_router(server_mod.public_router)
     app.dependency_overrides[get_current_user] = current_user
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=True),

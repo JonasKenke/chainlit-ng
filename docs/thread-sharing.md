@@ -4,7 +4,8 @@
 other named user. The grantee opens the existing share URL and reads the thread
 without receiving the owner's identity, the owner's settings, or a write-capable
 session. The flag is off by default; with it off, thread access is exactly the
-owner plus the anonymous `is_shared` link.
+owner plus the `is_shared` link. The share link is anonymous only when login is
+not required; when login is required, opening it needs a valid session.
 
 ```toml
 [features]
@@ -41,8 +42,8 @@ thread owned by somebody else. A cross-origin `Origin` header is rejected with
 ## What the grantee can do
 
 `GET /project/share/{id}` and, on `SQLAlchemyDataLayer`, the thread list. The
-share response is the same public payload as an anonymous share link: no
-`userId`, no `userIdentifier`, no Dynamo keys, and no `chat_settings`. The
+share response is the same payload as a share link read: no `userId`, no
+`userIdentifier`, no Dynamo keys, and no `chat_settings`. The
 owner-only `GET /project/thread/{id}` route stays owner-only. `POST
 /project/threads` returns the threads the caller owns or was granted on
 `SQLAlchemyDataLayer`; `DynamoDBDataLayer` keeps its list owner-only (see
@@ -57,8 +58,8 @@ a user therefore invalidates old grants.
 
 Revoking a grant takes effect on the next request; nothing is cached. A grant
 does not revoke a storage URL that was already handed out (for example a
-presigned element URL), and neither does the anonymous share link. Keep storage
-TTLs short if that matters.
+presigned element URL), and neither does the share link. Keep storage TTLs
+short if that matters.
 
 ## SQLAlchemyDataLayer
 

@@ -62,7 +62,7 @@ from chainlit.auth import (
     decode_jwt,
     get_configuration,
     get_current_user,
-    get_current_user_optional,
+    is_oauth_enabled,
     require_login,
     resolve_current_user_optional,
 )
@@ -218,11 +218,35 @@ def _cleanup_files_directory() -> None:
         shutil.rmtree(FILES_DIRECTORY)
 
 
+def _warn_if_oauth_is_misconfigured() -> None:
+    """Surface the silent fail-open when no login method is actually available.
+
+    ``require_login`` is false when an OAuth callback is registered but no
+    provider credential is configured, which turns every private route into an
+    anonymous one. Keep the legacy behavior (an operator may be configuring the
+    app incrementally) but make the state visible at startup.
+    """
+    if (
+        config.code.oauth_callback is not None
+        and not is_oauth_enabled()
+        and config.code.password_auth_callback is None
+        and config.code.header_auth_callback is None
+        and not os.environ.get("CHAINLIT_CUSTOM_AUTH")
+    ):
+        logger.warning(
+            "An OAuth callback is registered but no OAuth provider is configured. "
+            "Login is disabled and private routes are anonymous; configure a "
+            "provider (for example OAUTH_GITHUB_CLIENT_ID/SECRET) or remove the "
+            "callback."
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Context manager to handle app start and shutdown."""
     load_skills()
     otel.init()
+    _warn_if_oauth_is_misconfigured()
 
     if config.code.on_app_startup:
         await config.code.on_app_startup()
@@ -658,7 +682,19 @@ async def _csrf_guard(request: Request) -> None:
     _require_same_origin(request)
 
 
-router = APIRouter(prefix=config.run.root_path, dependencies=[Depends(_csrf_guard)])
+# Authentication is enforced on the router, not only on handlers that declare
+# ``UserParam``: a new private route cannot be exposed by forgetting the
+# dependency. Public routes live on ``public_router`` (login, static assets, the
+# SPA shell); share reads stay on ``router`` and are anonymous only when login
+# is not required.
+router = APIRouter(
+    prefix=config.run.root_path,
+    dependencies=[Depends(_csrf_guard), Depends(get_current_user)],
+)
+public_router = APIRouter(
+    prefix=config.run.root_path,
+    dependencies=[Depends(_csrf_guard)],
+)
 
 
 def _resolve_static_file(base_path: Path, filename: str) -> Path:
@@ -687,7 +723,7 @@ def _resolve_selected_static_file(file_path: str, root_path: Path) -> Path:
     return _resolve_static_file(root_path, str(relative_path))
 
 
-@router.get("/public/{filename:path}")
+@public_router.get("/public/{filename:path}")
 async def serve_public_file(
     filename: str,
 ):
@@ -699,7 +735,7 @@ async def serve_public_file(
     raise HTTPException(status_code=404, detail="File not found")
 
 
-@router.get("/assets/{filename:path}")
+@public_router.get("/assets/{filename:path}")
 async def serve_asset_file(
     filename: str,
 ):
@@ -711,7 +747,7 @@ async def serve_asset_file(
     raise HTTPException(status_code=404, detail="File not found")
 
 
-@router.get("/copilot/{filename:path}")
+@public_router.get("/copilot/{filename:path}")
 async def serve_copilot_file(
     filename: str,
 ):
@@ -745,7 +781,7 @@ if (
 ):
     from chainlit.slack.app import slack_app_handler
 
-    @router.post("/slack/events")
+    @public_router.post("/slack/events")
     async def slack_endpoint(req: Request):
         _validate_slack_timestamp(req.headers.get("X-Slack-Request-Timestamp"))
         return await slack_app_handler.handle(req)
@@ -798,7 +834,7 @@ async def _process_teams_activity(request: Request, adapter=None, bot=None):
 
 if os.environ.get("TEAMS_APP_ID") and os.environ.get("TEAMS_APP_PASSWORD"):
 
-    @router.post("/teams/events")
+    @public_router.post("/teams/events")
     async def teams_endpoint(req: Request):
         return await _process_teams_activity(req)
 
@@ -1023,7 +1059,7 @@ def get_mcp_oauth_callback_url(request: Request) -> str:
     return get_user_facing_url(url)
 
 
-@router.get("/auth/config")
+@public_router.get("/auth/config")
 async def auth(request: Request):
     return get_configuration()
 
@@ -1151,7 +1187,7 @@ async def _clear_login_rate_limit(request: Request, username: str) -> None:
         pass
 
 
-@router.post("/login")
+@public_router.post("/login")
 async def login(
     request: Request,
     response: Response,
@@ -1178,7 +1214,7 @@ async def login(
     return await _authenticate_user(request, user)
 
 
-@router.post("/logout")
+@public_router.post("/logout")
 async def logout(request: Request, response: Response):
     """Logout the user by calling the on_logout callback.
 
@@ -1227,7 +1263,7 @@ async def logout(request: Request, response: Response):
     return {"success": True}
 
 
-@router.post("/auth/jwt")
+@public_router.post("/auth/jwt")
 async def jwt_auth(request: Request):
     """Login a user using a valid jwt."""
     from jwt import InvalidTokenError
@@ -1262,7 +1298,7 @@ async def jwt_auth(request: Request):
         raise HTTPException(status_code=401, detail="Invalid token")
 
 
-@router.post("/auth/header")
+@public_router.post("/auth/header")
 async def header_auth(request: Request):
     """Login a user using the header_auth_callback."""
     _require_same_origin(request)
@@ -1364,7 +1400,7 @@ async def _verify_azure_hf_id_token(
     return decoded
 
 
-@router.get("/auth/oauth/{provider_id}")
+@public_router.get("/auth/oauth/{provider_id}")
 async def oauth_login(provider_id: str, request: Request):
     """Redirect the user to the oauth provider login page."""
     if config.code.oauth_callback is None:
@@ -1407,7 +1443,7 @@ async def oauth_login(provider_id: str, request: Request):
     return response
 
 
-@router.get("/auth/oauth/{provider_id}/callback")
+@public_router.get("/auth/oauth/{provider_id}/callback")
 async def oauth_callback(
     provider_id: str,
     request: Request,
@@ -1481,7 +1517,7 @@ async def oauth_callback(
 
 
 # specific route for azure ad hybrid flow
-@router.post("/auth/oauth/azure-ad-hybrid/callback")
+@public_router.post("/auth/oauth/azure-ad-hybrid/callback")
 async def oauth_azure_hf_callback(
     request: Request,
     error: Annotated[Optional[str], Form()] = None,
@@ -1574,7 +1610,6 @@ async def oauth_azure_hf_callback(
 
 GenericUser = Union[User, PersistedUser, None]
 UserParam = Annotated[GenericUser, Depends(get_current_user)]
-OptionalUserParam = Annotated[GenericUser, Depends(get_current_user_optional)]
 
 _SCHEDULED_TASK_METHODS = (
     "create_scheduled_task",
@@ -1717,7 +1752,7 @@ _language_pattern = (
 )
 
 
-@router.post("/set-session-cookie")
+@public_router.post("/set-session-cookie")
 async def set_session_cookie(request: Request, response: Response):
     from chainlit.session import is_valid_session_id
 
@@ -1743,7 +1778,7 @@ async def set_session_cookie(request: Request, response: Response):
     return {"message": "Session cookie set"}
 
 
-@router.get("/project/translations")
+@public_router.get("/project/translations")
 async def project_translations(
     language: str = Query(
         default="en-US", description="Language code", pattern=_language_pattern
@@ -2361,13 +2396,15 @@ async def get_thread(
 async def get_shared_thread(
     request: Request,
     thread_id: str,
-    current_user: OptionalUserParam,
+    current_user: UserParam,
 ):
-    """Get a shared thread (read-only for everyone).
+    """Get a shared thread (read-only for a reader with access).
 
     This endpoint is separate from the resume endpoint and does not require the caller
     to be the author of the thread. It only returns the thread if its metadata
     contains is_shared=True. Otherwise, it returns 404 to avoid leaking existence.
+    When login is required the router answers 401 without a session; no-auth
+    deployments keep anonymous share links.
     """
 
     data_layer = get_data_layer()
@@ -2375,7 +2412,8 @@ async def get_shared_thread(
     if not data_layer:
         raise HTTPException(status_code=400, detail="Data persistence is not enabled")
 
-    # No auth required: allow anonymous access to shared threads
+    # Login-gated deployments authenticated the caller at the router; no-auth
+    # deployments keep anonymous access to shared threads.
     thread = await data_layer.get_thread(thread_id)
 
     if not thread:
@@ -2398,7 +2436,7 @@ async def get_shared_thread(
         JSONResponse(
             content=public_thread(
                 thread,
-                # Anonymous share links do not get owner attribution.
+                # No-auth share links do not get owner attribution.
                 include_owner=bool(current_user)
                 and not _thread_grants_active(data_layer),
                 live_ids=live_ids,
@@ -2851,7 +2889,7 @@ async def share_prompt(
 async def _shared_prompt_or_404(
     data_layer: BaseDataLayer, prompt_id: str
 ) -> PromptDict:
-    """Load a prompt for an unauthenticated share endpoint, or raise 404."""
+    """Load a shared prompt for a reader, or raise 404."""
     prompt = await _dl_prompt(data_layer.get_prompt(prompt_id))
     if not prompt or not prompt.get("isShared"):
         raise HTTPException(status_code=404, detail="Prompt not found")
@@ -2863,7 +2901,7 @@ async def get_shared_prompt(
     request: Request,
     prompt_id: str,
 ):
-    """Fetch a shared prompt anonymously. Returns 404 if not shared."""
+    """Fetch a shared prompt. Login is required when auth is enabled."""
     _prompt_gallery_enabled()
     data_layer = get_data_layer()
     if not data_layer:
@@ -2877,8 +2915,8 @@ async def get_shared_prompt(
         if head:
             current_version_id = head["id"]
 
-    # Public projection only: this endpoint is unauthenticated, so owner-only
-    # fields (userId, createdBy and future provenance fields) must never leak.
+    # Share projection only: owner-only fields (userId, createdBy and future
+    # provenance fields) must never leak to a reader.
     # Version metadata is limited to the head number, id and content hash.
     content = {
         "id": prompt["id"],
@@ -2901,9 +2939,9 @@ async def get_shared_prompt_versions(
     request: Request,
     prompt_id: str,
 ):
-    """List public version metadata for a shared prompt, newest first.
+    """List version metadata for a shared prompt, newest first.
 
-    Anonymous callers never see the owner or version author identities.
+    Non-owner callers never see the owner or version author identities.
     """
     _prompt_gallery_enabled()
     data_layer = get_data_layer()
@@ -3369,7 +3407,8 @@ async def detach_prompt(
 # ---- Per-user skills endpoints (router registered only when the flag is on) ----
 
 skills_router = APIRouter(
-    prefix=config.run.root_path, dependencies=[Depends(_csrf_guard)]
+    prefix=config.run.root_path,
+    dependencies=[Depends(_csrf_guard), Depends(get_current_user)],
 )
 
 
@@ -3880,7 +3919,7 @@ async def get_shared_skill(
     request: Request,
     skill_id: str,
 ):
-    """Return a sanitized preview of a shared skill to anonymous callers."""
+    """Return a sanitized preview of a shared skill."""
     data_layer = _skills_data_layer()
     _require_skill_sharing(data_layer)
     skill = await _shared_skill_or_404(data_layer, skill_id)
@@ -3915,7 +3954,7 @@ async def get_shared_skill_versions(
     request: Request,
     skill_id: str,
 ):
-    """List public version metadata for a shared skill, newest first."""
+    """List version metadata for a shared skill, newest first."""
     data_layer = _skills_data_layer()
     _require_skill_sharing(data_layer)
     skill = await _shared_skill_or_404(data_layer, skill_id)
@@ -3940,7 +3979,7 @@ async def get_shared_skill_version(
     skill_id: str,
     version_id: str,
 ):
-    """Return one anonymous version snapshot of a shared skill."""
+    """Return one version snapshot of a shared skill."""
     data_layer = _skills_data_layer()
     _require_skill_sharing(data_layer)
     skill = await _shared_skill_or_404(data_layer, skill_id)
@@ -6524,7 +6563,7 @@ async def get_file(
         raise HTTPException(status_code=404, detail="File not found")
 
 
-@router.get("/favicon")
+@public_router.get("/favicon")
 async def get_favicon():
     """Get the favicon for the UI."""
     public_root = Path(APP_ROOT) / "public"
@@ -6543,7 +6582,7 @@ async def get_favicon():
     return FileResponse(resolved_path, media_type=media_type)
 
 
-@router.get("/logo")
+@public_router.get("/logo")
 async def get_logo(theme: Optional[Theme] = Query(Theme.light)):
     """Get the default logo for the UI."""
     theme_value = theme.value if theme else Theme.light.value
@@ -6572,7 +6611,7 @@ async def get_logo(theme: Optional[Theme] = Query(Theme.light)):
     return FileResponse(resolved_path, media_type=media_type)
 
 
-@router.get("/avatars/{avatar_id:str}")
+@public_router.get("/avatars/{avatar_id:str}")
 async def get_avatar(avatar_id: str):
     """Get the avatar for the user based on the avatar_id."""
     if not re.match(r"^[a-zA-Z0-9_ .-]+$", avatar_id):
@@ -6598,19 +6637,19 @@ async def get_avatar(avatar_id: str):
     return await get_favicon()
 
 
-@router.head("/")
+@public_router.head("/")
 def status_check():
     """Check if the site is operational."""
     return {"message": "Site is operational"}
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health_check():
     """Health check endpoint for container orchestration and monitoring."""
     return {"status": "ok"}
 
 
-@router.get("/{full_path:path}")
+@public_router.get("/{full_path:path}")
 async def serve(request: Request):
     """Serve the UI files."""
     root_path = os.getenv("CHAINLIT_PARENT_ROOT_PATH", "") + os.getenv(
@@ -6635,5 +6674,7 @@ def _register_skills_routes(target: FastAPI) -> bool:
 _SKILLS_ROUTES_MOUNTED = _register_skills_routes(app)
 
 app.include_router(router)
+# The SPA catch-all lives on the public router, so it must be included last.
+app.include_router(public_router)
 
 import chainlit.socket  # noqa

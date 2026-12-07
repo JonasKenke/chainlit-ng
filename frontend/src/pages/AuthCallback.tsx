@@ -1,3 +1,4 @@
+import { consumeLoginRedirect } from '@/lib/loginRedirect';
 import { useAuth } from '@chainlit-ng/react-client';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -13,7 +14,7 @@ export default function AuthCallback() {
 
   useEffect(() => {
     if (user) {
-      navigate('/');
+      navigate(consumeLoginRedirect());
     }
   }, [user]);
 

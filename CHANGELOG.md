@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Remove the former private Git host from the documentation, generated welcome
   text, and package metadata. The next public repository URL can be added in
   those locations without carrying the old host forward.
+- Preserve the requested page through login (including OAuth) so a gated share
+  link returns to the shared prompt or skill after sign-in.
 
 ### Security
 
@@ -94,6 +96,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Apply the element MIME type when naming URL-backed Teams attachments.
 - Echo backend window messages in embedded frames even when the browser reports
   a self-referential parent window, while still suppressing top-level echo.
+- Enforce authentication on the private HTTP routers instead of relying on each
+  handler to declare `UserParam`. A new prompt, thread, skill, or MCP route can
+  no longer expose data when login is required but the handler forgot the
+  dependency. Public surfaces (login, static assets, health, and the SPA shell)
+  are explicit and pinned by `test_route_auth.py`.
+- Require a valid session to read shared prompts, skills, and threads when
+  login is enabled. No-auth deployments keep share links as anonymous
+  capability URLs.
 
 ### Inherited from 2.12
 

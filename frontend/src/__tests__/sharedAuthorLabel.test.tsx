@@ -94,7 +94,7 @@ vi.mock('@chainlit-ng/react-client', async (importOriginal) => {
     ...actual,
     useAuth: () => ({
       data: { requireLogin: true },
-      isAuthenticated: false
+      isAuthenticated: true
     }),
     useConfig: () => ({
       config: {

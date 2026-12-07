@@ -32,25 +32,27 @@ implements the version methods; otherwise the existing `501` mapping applies.
 Owners see full metadata. Readers of a shared prompt get content and version
 metadata without `userId` or `createdBy`.
 
-| Route                                                              | Purpose                                                                     |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `GET /project/prompts/{id}/versions`                               | Version summaries, newest first. No `content`; author only for the owner.   |
-| `GET /project/prompts/{id}/versions/{versionId}`                   | One version including content; sanitized for non-owners.                    |
-| `GET /project/prompt/share/{id}`                                   | Public projection plus `version`, `currentVersionId`, `currentContentHash`. |
-| `GET /project/prompt/share/{id}/versions`                          | Anonymous public version summaries, newest first; no author identity.       |
-| `GET /project/prompt/share/{id}/versions/{versionId}`              | Anonymous public version snapshot including content; no author.             |
-| `POST /project/prompt/share/{id}/add`                              | Copy a shared prompt, optionally pinning `{"versionId": "..."}`.            |
-| `GET /project/prompts/updates`                                     | Pinned copies whose source is ahead and not acknowledged.                   |
-| `POST /project/prompts/updates/ack`                                | `{"promptId", "version"}`; clamped to the source head, never lowers.        |
-| `GET /project/prompts/{id}/diff?from=pinned\|local&to={versionId}` | Structured line rows; no HTML.                                              |
-| `POST /project/prompts/{id}/sync`                                  | `{"versionId", "confirm", "expectedLocalHash"}`; append one local version.  |
-| `POST /project/prompts/{id}/detach`                                | Clear the source pin; keep content and history.                             |
+| Route                                                              | Purpose                                                                      |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `GET /project/prompts/{id}/versions`                               | Version summaries, newest first. No `content`; author only for the owner.    |
+| `GET /project/prompts/{id}/versions/{versionId}`                   | One version including content; sanitized for non-owners.                     |
+| `GET /project/prompt/share/{id}`                                   | Shared projection; login required when auth is enabled.                      |
+| `GET /project/prompt/share/{id}/versions`                          | Version summaries; login required when auth is enabled, anonymous otherwise. |
+| `GET /project/prompt/share/{id}/versions/{versionId}`              | Version snapshot; login required when auth is enabled, anonymous otherwise.  |
+| `POST /project/prompt/share/{id}/add`                              | Copy a shared prompt, optionally pinning `{"versionId": "..."}`.             |
+| `GET /project/prompts/updates`                                     | Pinned copies whose source is ahead and not acknowledged.                    |
+| `POST /project/prompts/updates/ack`                                | `{"promptId", "version"}`; clamped to the source head, never lowers.         |
+| `GET /project/prompts/{id}/diff?from=pinned\|local&to={versionId}` | Structured line rows; no HTML.                                               |
+| `POST /project/prompts/{id}/sync`                                  | `{"versionId", "confirm", "expectedLocalHash"}`; append one local version.   |
+| `POST /project/prompts/{id}/detach`                                | Clear the source pin; keep content and history.                              |
 
 Public share responses never include `userId`, `createdBy`, or provenance that
-is not in the six original fields plus the three version fields. The anonymous
+is not in the six original fields plus the three version fields. The share
 version routes return `404` when the prompt is unshared, deleted, or the
 version id does not belong to that prompt; version snapshots are sanitized the
-same way as the share payload.
+same way as the share payload. When login is required, the share routes demand
+a valid session and answer `401` otherwise; no-auth deployments keep them
+anonymous capability links.
 
 Enabling sharing records the current version as `sharedVersion`. The public
 list, snapshot routes, `add`, and `sync` only expose or accept that version and

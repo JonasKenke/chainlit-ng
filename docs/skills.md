@@ -138,24 +138,26 @@ also reports two data-layer capabilities:
 An unsupported data layer keeps existing CRUD behavior and answers sharing
 routes with `501`.
 
-| Method | Path                                             | Purpose                                            |
-| ------ | ------------------------------------------------ | -------------------------------------------------- |
-| `POST` | `/project/skills/{id}/share`                     | Owner toggles sharing; returns `/skill/{id}`       |
-| `GET`  | `/project/skill/share/{id}`                      | Anonymous sanitized preview of a shared skill      |
-| `GET`  | `/project/skill/share/{id}/versions`             | Anonymous version summaries, newest first          |
-| `GET`  | `/project/skill/share/{id}/versions/{versionId}` | Anonymous version snapshot including content       |
-| `POST` | `/project/skill/share/{id}/add`                  | Copy as a disabled pinned skill (`versionId` opt.) |
-| `GET`  | `/project/skills/updates`                        | Pinned skills whose source is ahead                |
-| `POST` | `/project/skills/{id}/updates/seen`              | Acknowledge a source version (`{"version": n}`)    |
-| `POST` | `/project/skills/{id}/update-from-source`        | Apply a source version, disable, and mark seen     |
-| `POST` | `/project/skills/{id}/detach`                    | Clear the source pin; keep content and history     |
-| `GET`  | `/project/skills/{id}/versions`                  | Owner version list with author                     |
-| `GET`  | `/project/skills/{id}/versions/{versionId}`      | Owner version snapshot                             |
+| Method | Path                                             | Purpose                                               |
+| ------ | ------------------------------------------------ | ----------------------------------------------------- |
+| `POST` | `/project/skills/{id}/share`                     | Owner toggles sharing; returns `/skill/{id}`          |
+| `GET`  | `/project/skill/share/{id}`                      | Sanitized shared preview; login required when enabled |
+| `GET`  | `/project/skill/share/{id}/versions`             | Version summaries; login required when enabled        |
+| `GET`  | `/project/skill/share/{id}/versions/{versionId}` | Version snapshot; login required when enabled         |
+| `POST` | `/project/skill/share/{id}/add`                  | Copy as a disabled pinned skill (`versionId` opt.)    |
+| `GET`  | `/project/skills/updates`                        | Pinned skills whose source is ahead                   |
+| `POST` | `/project/skills/{id}/updates/seen`              | Acknowledge a source version (`{"version": n}`)       |
+| `POST` | `/project/skills/{id}/update-from-source`        | Apply a source version, disable, and mark seen        |
+| `POST` | `/project/skills/{id}/detach`                    | Clear the source pin; keep content and history        |
+| `GET`  | `/project/skills/{id}/versions`                  | Owner version list with author                        |
+| `GET`  | `/project/skills/{id}/versions/{versionId}`      | Owner version snapshot                                |
 
 Public responses never include `userId`, `createdBy`, `enabled`, or import
 provenance. They expose `title`, `description`, `content`, `version`,
 `currentVersionId`, `contentHash`, `updatedAt`, `sharedAt`, and a fixed
 non-identifying `authorLabel`. Unsharing hides every public route with `404`.
+When login is required, the share read routes demand a valid session and answer
+`401` otherwise; no-auth deployments keep them anonymous capability links.
 
 Sharing records the current version as `sharedVersion`; public lists,
 snapshots, `add`, and `update-from-source` only use that baseline and later

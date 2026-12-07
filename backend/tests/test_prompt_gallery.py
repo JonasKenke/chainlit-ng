@@ -276,12 +276,26 @@ def test_get_shared_prompt_returns_public_projection_only(
         assert owner_only not in body
 
 
-def test_get_shared_prompt_does_not_require_auth(
+def test_get_shared_prompt_requires_auth_when_login_is_required(
     test_client, monkeypatch, mock_data_layer, sample_prompt
 ):
-    """Shared prompt links remain readable in apps that otherwise require login."""
+    """A shared link is not a bypass: login-enabled apps require a caller."""
     _enable_gallery(monkeypatch)
     monkeypatch.setattr("chainlit.auth.require_login", lambda: True)
+    mock_data_layer.get_prompt.return_value = {**sample_prompt, "isShared": True}
+    with patch("chainlit.server.get_data_layer", return_value=mock_data_layer):
+        response = test_client.get("/project/prompt/share/prompt-1")
+
+    assert response.status_code == 401
+    mock_data_layer.get_prompt.assert_not_called()
+
+
+def test_get_shared_prompt_is_public_without_auth(
+    test_client, monkeypatch, mock_data_layer, sample_prompt
+):
+    """No-auth deployments still use share links as capability URLs."""
+    _enable_gallery(monkeypatch)
+    monkeypatch.setattr("chainlit.auth.require_login", lambda: False)
     mock_data_layer.get_prompt.return_value = {**sample_prompt, "isShared": True}
     with patch("chainlit.server.get_data_layer", return_value=mock_data_layer):
         response = test_client.get("/project/prompt/share/prompt-1")

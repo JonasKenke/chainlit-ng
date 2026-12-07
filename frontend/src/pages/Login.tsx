@@ -1,3 +1,7 @@
+import {
+  consumeLoginRedirect,
+  rememberLoginRedirect
+} from '@/lib/loginRedirect';
 import { useContext, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
@@ -20,35 +24,32 @@ export default function Login() {
   const { variant } = useTheme();
   const isDarkMode = variant === 'dark';
 
-  const handleCookieAuth = (json: any): void => {
-    if (json?.success != true) throw LoginError;
+  const handleCookieAuth = (json: unknown): void => {
+    const success =
+      !!json &&
+      typeof json === 'object' &&
+      'success' in json &&
+      json.success === true;
+    if (!success) throw LoginError;
 
     // Validate login cookie and get user data.
     setUserFromAPI();
   };
 
-  const handleAuth = async (
-    jsonPromise: Promise<any>,
-    redirectURL?: string
-  ) => {
+  const handleAuth = async (jsonPromise: Promise<unknown>) => {
     try {
       const json = await jsonPromise;
 
       handleCookieAuth(json);
-
-      if (redirectURL) {
-        navigate(redirectURL);
-      }
-    } catch (error: any) {
-      setError(error.message);
+    } catch (error: unknown) {
+      setError(error instanceof Error ? error.message : String(error));
     }
   };
 
   const handleHeaderAuth = async () => {
     const jsonPromise = apiClient.headerAuth();
 
-    // Why does apiClient redirect to '/' but handlePasswordLogin to callbackUrl?
-    await handleAuth(jsonPromise, '/');
+    await handleAuth(jsonPromise);
   };
 
   const handlePasswordLogin = async (email: string, password: string) => {
@@ -62,6 +63,7 @@ export default function Login() {
 
   useEffect(() => {
     setError(query.get('error') || '');
+    rememberLoginRedirect(query.get('redirect'));
   }, [query]);
 
   useEffect(() => {
@@ -69,13 +71,13 @@ export default function Login() {
       return;
     }
     if (!config.requireLogin) {
-      navigate('/');
+      navigate(consumeLoginRedirect());
     }
     if (config.headerAuth && !user) {
       handleHeaderAuth();
     }
     if (user) {
-      navigate('/');
+      navigate(consumeLoginRedirect());
     }
   }, [config, user]);
 
