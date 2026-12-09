@@ -18,7 +18,8 @@
       }
     },
     "latest": "최신",
-    "current": "현재"
+    "current": "현재",
+    "sameContent": "동일한 내용"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "사용 가능한 다른 버전이 없습니다.",
         "versionUnavailable": "해당 버전은 더 이상 사용할 수 없습니다. 다른 버전을 선택하세요.",
         "downgrade": "v{{version}}으로 다운그레이드",
-        "downgraded": "프롬프트를 v{{version}}으로 다운그레이드했습니다"
+        "downgraded": "프롬프트를 v{{version}}으로 다운그레이드했습니다",
+        "restore": "v{{version}} 복원",
+        "restored": "v{{version}}(으)로 복원했습니다",
+        "sameContent": "이 버전은 현재 버전과 동일한 내용입니다."
       },
       "updatesToast_one": "저장된 프롬프트 {{count}}개에 더 새로운 공유 버전이 있습니다",
       "updatesToast_other": "저장된 프롬프트 {{count}}개에 더 새로운 공유 버전이 있습니다"
@@ -483,7 +487,10 @@
         "noVersions": "다른 버전이 없습니다.",
         "versionUnavailable": "해당 버전은 더 이상 사용할 수 없습니다. 다른 버전을 선택하세요.",
         "downgrade": "v{{version}} 버전으로 다운그레이드",
-        "downgraded": "스킬을 v{{version}} 버전으로 다운그레이드했습니다"
+        "downgraded": "스킬을 v{{version}} 버전으로 다운그레이드했습니다",
+        "restore": "v{{version}} 복원",
+        "restored": "v{{version}}(으)로 복원했습니다",
+        "sameContent": "이 버전은 현재 버전과 동일한 내용입니다."
       },
       "empty": {
         "title": "아직 스킬이 없습니다",

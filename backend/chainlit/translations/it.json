@@ -18,7 +18,8 @@
       }
     },
     "latest": "Più recente",
-    "current": "Attuale"
+    "current": "Attuale",
+    "sameContent": "Stesso contenuto"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "Non sono disponibili altre versioni.",
         "versionUnavailable": "Quella versione non è più disponibile. Scegline un'altra.",
         "downgrade": "Downgrade a v{{version}}",
-        "downgraded": "Downgrade del prompt a v{{version}} eseguito"
+        "downgraded": "Downgrade del prompt a v{{version}} eseguito",
+        "restore": "Ripristina v{{version}}",
+        "restored": "Ripristinato a v{{version}}",
+        "sameContent": "Questa versione ha lo stesso contenuto della tua versione attuale."
       },
       "updatesToast_one": "{{count}} prompt salvato ha una versione condivisa più recente",
       "updatesToast_other": "{{count}} prompt salvati hanno una versione condivisa più recente"
@@ -483,7 +487,10 @@
         "noVersions": "Nessun'altra versione disponibile.",
         "versionUnavailable": "Questa versione non è più disponibile. Scegline un'altra.",
         "downgrade": "Downgrade a v{{version}}",
-        "downgraded": "Skill riportata alla versione v{{version}}"
+        "downgraded": "Skill riportata alla versione v{{version}}",
+        "restore": "Ripristina v{{version}}",
+        "restored": "Ripristinato a v{{version}}",
+        "sameContent": "Questa versione ha lo stesso contenuto della tua versione attuale."
       },
       "empty": {
         "title": "Ancora nessuna skill",

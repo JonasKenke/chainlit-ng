@@ -98,15 +98,23 @@ async def test_run_sends_the_prompt_before_on_message(task, monkeypatch):
     async def on_message(_message):
         observed["sends"] = prompt.send.await_count
 
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
     config.code.on_chat_start = None
     config.code.on_message = AsyncMock(side_effect=on_message)
     config.code.scheduled_task_after_hooks = {}
     monkeypatch.setattr("chainlit.scheduler.Message", prompt_cls)
-    old = (config.code.on_chat_start, config.code.on_message)
     try:
         await ScheduledTaskWorker(layer).run_task(task)
     finally:
-        config.code.on_chat_start, config.code.on_message = old
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
 
     prompt_cls.assert_called_once()
     assert prompt_cls.call_args.kwargs["content"] == "hello"

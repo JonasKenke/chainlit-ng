@@ -18,7 +18,8 @@
       }
     },
     "latest": "Más reciente",
-    "current": "Actual"
+    "current": "Actual",
+    "sameContent": "Mismo contenido"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "No hay otras versiones disponibles.",
         "versionUnavailable": "Esa versión ya no está disponible. Elige otra.",
         "downgrade": "Volver a v{{version}}",
-        "downgraded": "Prompt revertido a v{{version}}"
+        "downgraded": "Prompt revertido a v{{version}}",
+        "restore": "Restaurar v{{version}}",
+        "restored": "Restaurado a v{{version}}",
+        "sameContent": "Esta versión tiene el mismo contenido que tu versión actual."
       },
       "updatesToast_one": "{{count}} prompt guardado tiene una versión compartida más reciente",
       "updatesToast_other": "{{count}} prompts guardados tienen una versión compartida más reciente"
@@ -483,7 +487,10 @@
         "noVersions": "No hay otras versiones disponibles.",
         "versionUnavailable": "Esa versión ya no está disponible. Elige otra.",
         "downgrade": "Volver a v{{version}}",
-        "downgraded": "Habilidad revertida a v{{version}}"
+        "downgraded": "Habilidad revertida a v{{version}}",
+        "restore": "Restaurar v{{version}}",
+        "restored": "Restaurado a v{{version}}",
+        "sameContent": "Esta versión tiene el mismo contenido que tu versión actual."
       },
       "empty": {
         "title": "Aún no hay habilidades",

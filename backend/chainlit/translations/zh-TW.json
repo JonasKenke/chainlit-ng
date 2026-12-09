@@ -18,7 +18,8 @@
       }
     },
     "latest": "最新",
-    "current": "目前"
+    "current": "目前",
+    "sameContent": "內容相同"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "沒有其他可用版本。",
         "versionUnavailable": "該版本已無法使用。請選擇其他版本。",
         "downgrade": "降級至 v{{version}}",
-        "downgraded": "提示詞已降級至 v{{version}}"
+        "downgraded": "提示詞已降級至 v{{version}}",
+        "restore": "還原至 v{{version}}",
+        "restored": "已還原至 v{{version}}",
+        "sameContent": "此版本與你目前的版本內容相同。"
       },
       "updatesToast_one": "{{count}} 個已儲存的提示詞有較新的共用版本",
       "updatesToast_other": "{{count}} 個已儲存的提示詞有較新的共用版本"
@@ -483,7 +487,10 @@
         "noVersions": "沒有其他可用版本。",
         "versionUnavailable": "該版本已無法使用，請選擇其他版本。",
         "downgrade": "降級至 v{{version}}",
-        "downgraded": "技能已降級至 v{{version}}"
+        "downgraded": "技能已降級至 v{{version}}",
+        "restore": "還原至 v{{version}}",
+        "restored": "已還原至 v{{version}}",
+        "sameContent": "此版本與你目前的版本內容相同。"
       },
       "empty": {
         "title": "尚無技能",

@@ -151,7 +151,7 @@ class TestThreadAcl:
         ):
             response = client.request(method, path, json=payload)
 
-        assert response.status_code == 401
+        assert response.status_code == 404
         for mutator in (
             data_layer.get_thread,
             data_layer.update_thread,
@@ -612,7 +612,7 @@ def test_non_author_of_the_session_thread_is_rejected(client, data_layer):
             json=_element_payload("alice-element-id", "alice-thread"),
         )
 
-    assert response.status_code == 401
+    assert response.status_code == 404
     data_layer.delete_element.assert_not_awaited()
 
 
@@ -939,7 +939,7 @@ class TestThreadAccessRoutes:
         share = client.get("/project/share/thread-1")
 
         assert element.status_code == 200
-        assert owner_view.status_code == 401
+        assert owner_view.status_code == 404
         assert share.status_code == 200
         # The owner-only thread view never reads on a denial.
         data_layer.get_thread.assert_awaited_once()
@@ -1155,7 +1155,7 @@ class TestThreadAccessRoutes:
             "/project/thread", json={"threadId": "thread-1", "name": "renamed"}
         )
 
-        assert response.status_code == 401
+        assert response.status_code == 404
         data_layer.update_thread.assert_not_awaited()
 
 

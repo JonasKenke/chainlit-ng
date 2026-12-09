@@ -18,7 +18,8 @@
       }
     },
     "latest": "Mais recente",
-    "current": "Atual"
+    "current": "Atual",
+    "sameContent": "Mesmo conteúdo"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "Não há outras versões disponíveis.",
         "versionUnavailable": "Essa versão já não está disponível. Escolha outra.",
         "downgrade": "Reverter para v{{version}}",
-        "downgraded": "Prompt revertido para v{{version}}"
+        "downgraded": "Prompt revertido para v{{version}}",
+        "restore": "Restaurar v{{version}}",
+        "restored": "Restaurado para v{{version}}",
+        "sameContent": "Esta versão tem o mesmo conteúdo que a tua versão atual."
       },
       "updatesToast_one": "{{count}} prompt guardado tem uma versão partilhada mais recente",
       "updatesToast_other": "{{count}} prompts guardados têm uma versão partilhada mais recente"
@@ -483,7 +487,10 @@
         "noVersions": "Não há outras versões disponíveis.",
         "versionUnavailable": "Essa versão já não está disponível. Escolha outra.",
         "downgrade": "Reverter para v{{version}}",
-        "downgraded": "Competência revertida para v{{version}}"
+        "downgraded": "Competência revertida para v{{version}}",
+        "restore": "Restaurar v{{version}}",
+        "restored": "Restaurado para v{{version}}",
+        "sameContent": "Esta versão tem o mesmo conteúdo que a tua versão atual."
       },
       "empty": {
         "title": "Ainda sem competências",

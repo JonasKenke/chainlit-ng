@@ -18,7 +18,8 @@
       }
     },
     "latest": "האחרון",
-    "current": "נוכחי"
+    "current": "נוכחי",
+    "sameContent": "אותו תוכן"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "אין גרסאות אחרות זמינות.",
         "versionUnavailable": "הגרסה הזו אינה זמינה עוד. בחר גרסה אחרת.",
         "downgrade": "הורד לגרסה v{{version}}",
-        "downgraded": "הפרומפט הורד לגרסה v{{version}}"
+        "downgraded": "הפרומפט הורד לגרסה v{{version}}",
+        "restore": "שחזר את v{{version}}",
+        "restored": "שוחזר לגרסה v{{version}}",
+        "sameContent": "לגרסה זו יש את אותו התוכן כמו הגרסה הנוכחית שלך."
       },
       "updatesToast_one": "{{count}} פרומפט שמור כולל גרסה משותפת חדשה יותר",
       "updatesToast_other": "{{count}} פרומפטים שמורים כוללים גרסה משותפת חדשה יותר"
@@ -483,7 +487,10 @@
         "noVersions": "אין גרסאות אחרות זמינות.",
         "versionUnavailable": "הגרסה הזו אינה זמינה עוד. בחר גרסה אחרת.",
         "downgrade": "הורד גרסה ל-v{{version}}",
-        "downgraded": "המיומנות הורדה לגרסה v{{version}}"
+        "downgraded": "המיומנות הורדה לגרסה v{{version}}",
+        "restore": "שחזר את v{{version}}",
+        "restored": "שוחזר לגרסה v{{version}}",
+        "sameContent": "לגרסה זו יש את אותו התוכן כמו הגרסה הנוכחית שלך."
       },
       "empty": {
         "title": "אין מיומנויות עדיין",

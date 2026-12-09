@@ -18,7 +18,8 @@
       }
     },
     "latest": "Dernier",
-    "current": "Actuel"
+    "current": "Actuel",
+    "sameContent": "Même contenu"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "Aucune autre version n’est disponible.",
         "versionUnavailable": "Cette version n’est plus disponible. Choisissez-en une autre.",
         "downgrade": "Rétrograder vers v{{version}}",
-        "downgraded": "Prompt rétrogradé vers v{{version}}"
+        "downgraded": "Prompt rétrogradé vers v{{version}}",
+        "restore": "Restaurer v{{version}}",
+        "restored": "Restauré vers v{{version}}",
+        "sameContent": "Cette version a le même contenu que votre version actuelle."
       },
       "updatesToast_one": "{{count}} prompt enregistré a une version partagée plus récente",
       "updatesToast_other": "{{count}} prompts enregistrés ont une version partagée plus récente"
@@ -483,7 +487,10 @@
         "noVersions": "Aucune autre version n'est disponible.",
         "versionUnavailable": "Cette version n'est plus disponible. Choisissez-en une autre.",
         "downgrade": "Rétrograder vers v{{version}}",
-        "downgraded": "Compétence rétrogradée vers v{{version}}"
+        "downgraded": "Compétence rétrogradée vers v{{version}}",
+        "restore": "Restaurer v{{version}}",
+        "restored": "Restauré vers v{{version}}",
+        "sameContent": "Cette version a le même contenu que votre version actuelle."
       },
       "empty": {
         "title": "Aucune compétence pour le moment",

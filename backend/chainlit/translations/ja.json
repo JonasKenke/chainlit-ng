@@ -18,7 +18,8 @@
       }
     },
     "latest": "最新",
-    "current": "現在"
+    "current": "現在",
+    "sameContent": "同じ内容"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "他のバージョンはありません。",
         "versionUnavailable": "そのバージョンは利用できなくなりました。別のバージョンを選択してください。",
         "downgrade": "v{{version}} にダウングレード",
-        "downgraded": "プロンプトを v{{version}} にダウングレードしました"
+        "downgraded": "プロンプトを v{{version}} にダウングレードしました",
+        "restore": "v{{version}} を復元",
+        "restored": "v{{version}} に復元しました",
+        "sameContent": "このバージョンは現在のバージョンと同じ内容です。"
       },
       "updatesToast_one": "保存済みプロンプト {{count}} 件に新しい共有バージョンがあります",
       "updatesToast_other": "保存済みプロンプト {{count}} 件に新しい共有バージョンがあります"
@@ -483,7 +487,10 @@
         "noVersions": "他のバージョンはありません。",
         "versionUnavailable": "そのバージョンは利用できません。別のバージョンを選択してください。",
         "downgrade": "v{{version}} にダウングレード",
-        "downgraded": "スキルを v{{version}} にダウングレードしました"
+        "downgraded": "スキルを v{{version}} にダウングレードしました",
+        "restore": "v{{version}} を復元",
+        "restored": "v{{version}} に復元しました",
+        "sameContent": "このバージョンは現在のバージョンと同じ内容です。"
       },
       "empty": {
         "title": "スキルはまだありません",

@@ -94,6 +94,7 @@ def session(monkeypatch):
     session.get_config = Mock(
         return_value=SimpleNamespace(
             code=SimpleNamespace(action_callbacks={}),
+            features=config.features,
         )
     )
 
@@ -208,13 +209,13 @@ def test_unexpected_thread_author_error_returns_500(api, layer):
 def test_get_thread_rejects_non_author(api, layer):
     layer.get_thread_author.return_value = OTHER_USER.identifier
     response = api.get("/project/thread/t1")
-    assert response.status_code == 401
+    assert response.status_code == 404
 
 
 def test_get_element_rejects_non_author(api, layer):
     layer.get_thread_author.return_value = OTHER_USER.identifier
     response = api.get("/project/thread/t1/element/e1")
-    assert response.status_code == 401
+    assert response.status_code == 404
 
 
 def test_get_missing_element_returns_404(api, layer):

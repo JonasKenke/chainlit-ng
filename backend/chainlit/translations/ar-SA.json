@@ -18,7 +18,8 @@
       }
     },
     "latest": "الأحدث",
-    "current": "الحالي"
+    "current": "الحالي",
+    "sameContent": "نفس المحتوى"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "لا توجد إصدارات أخرى متاحة.",
         "versionUnavailable": "هذا الإصدار لم يعد متاحًا. اختر إصدارًا آخر.",
         "downgrade": "التراجع إلى v{{version}}",
-        "downgraded": "تم تخفيض الموجّه إلى v{{version}}"
+        "downgraded": "تم تخفيض الموجّه إلى v{{version}}",
+        "restore": "استعادة v{{version}}",
+        "restored": "تمت الاستعادة إلى v{{version}}",
+        "sameContent": "هذا الإصدار له نفس محتوى إصدارك الحالي."
       },
       "updatesToast_one": "يوجد إصدار مشترك أحدث لـ {{count}} موجّه محفوظ",
       "updatesToast_other": "يوجد إصدار مشترك أحدث لـ {{count}} موجّهات محفوظة"
@@ -483,7 +487,10 @@
         "noVersions": "لا توجد نسخ أخرى متاحة.",
         "versionUnavailable": "هذه النسخة لم تعد متاحة. اختر نسخة أخرى.",
         "downgrade": "الرجوع إلى v{{version}}",
-        "downgraded": "تم إرجاع المهارة إلى v{{version}}"
+        "downgraded": "تم إرجاع المهارة إلى v{{version}}",
+        "restore": "استعادة v{{version}}",
+        "restored": "تمت الاستعادة إلى v{{version}}",
+        "sameContent": "هذا الإصدار له نفس محتوى إصدارك الحالي."
       },
       "empty": {
         "title": "لا توجد مهارات بعد",

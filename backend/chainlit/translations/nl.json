@@ -18,7 +18,8 @@
       }
     },
     "latest": "Nieuwste",
-    "current": "Huidige"
+    "current": "Huidige",
+    "sameContent": "Zelfde inhoud"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "Er zijn geen andere versies beschikbaar.",
         "versionUnavailable": "Die versie is niet meer beschikbaar. Kies een andere.",
         "downgrade": "Terugzetten naar v{{version}}",
-        "downgraded": "Prompt teruggezet naar v{{version}}"
+        "downgraded": "Prompt teruggezet naar v{{version}}",
+        "restore": "Herstel v{{version}}",
+        "restored": "Hersteld naar v{{version}}",
+        "sameContent": "Deze versie heeft dezelfde inhoud als je huidige versie."
       },
       "updatesToast_one": "{{count}} opgeslagen prompt heeft een nieuwere gedeelde versie",
       "updatesToast_other": "{{count}} opgeslagen prompts hebben een nieuwere gedeelde versie"
@@ -483,7 +487,10 @@
         "noVersions": "Er zijn geen andere versies beschikbaar.",
         "versionUnavailable": "Die versie is niet meer beschikbaar. Kies een andere.",
         "downgrade": "Downgraden naar v{{version}}",
-        "downgraded": "Skill teruggezet naar v{{version}}"
+        "downgraded": "Skill teruggezet naar v{{version}}",
+        "restore": "Herstel v{{version}}",
+        "restored": "Hersteld naar v{{version}}",
+        "sameContent": "Deze versie heeft dezelfde inhoud als je huidige versie."
       },
       "empty": {
         "title": "Nog geen skills",

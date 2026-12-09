@@ -18,7 +18,8 @@
       }
     },
     "latest": "Seneste",
-    "current": "Nuværende"
+    "current": "Nuværende",
+    "sameContent": "Samme indhold"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "Der er ingen andre versioner tilgængelige.",
         "versionUnavailable": "Den version er ikke længere tilgængelig. Vælg en anden.",
         "downgrade": "Nedgrader til v{{version}}",
-        "downgraded": "Prompten er nedgraderet til v{{version}}"
+        "downgraded": "Prompten er nedgraderet til v{{version}}",
+        "restore": "Gendan v{{version}}",
+        "restored": "Gendannet til v{{version}}",
+        "sameContent": "Denne version har samme indhold som din aktuelle version."
       },
       "updatesToast_one": "{{count}} gemt prompt har en nyere delt version",
       "updatesToast_other": "{{count}} gemte prompts har en nyere delt version"
@@ -483,7 +487,10 @@
         "noVersions": "Der er ingen andre versioner.",
         "versionUnavailable": "Den version findes ikke længere. Vælg en anden.",
         "downgrade": "Nedgradér til v{{version}}",
-        "downgraded": "Skill nedgraderet til v{{version}}"
+        "downgraded": "Skill nedgraderet til v{{version}}",
+        "restore": "Gendan v{{version}}",
+        "restored": "Gendannet til v{{version}}",
+        "sameContent": "Denne version har samme indhold som din aktuelle version."
       },
       "empty": {
         "title": "Ingen skills endnu",

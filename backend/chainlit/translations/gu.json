@@ -18,7 +18,8 @@
       }
     },
     "latest": "નવીનતમ",
-    "current": "વર્તમાન"
+    "current": "વર્તમાન",
+    "sameContent": "એ જ સામગ્રી"
   },
   "auth": {
     "login": {
@@ -212,7 +213,10 @@
         "noVersions": "બીજા કોઈ વર્ઝન ઉપલબ્ધ નથી.",
         "versionUnavailable": "તે વર્ઝન હવે ઉપલબ્ધ નથી. બીજું પસંદ કરો.",
         "downgrade": "v{{version}} પર ડાઉનગ્રેડ કરો",
-        "downgraded": "પ્રોમ્પ્ટ v{{version}} પર ડાઉનગ્રેડ થયો"
+        "downgraded": "પ્રોમ્પ્ટ v{{version}} પર ડાઉનગ્રેડ થયો",
+        "restore": "v{{version}} પુનઃસ્થાપિત કરો",
+        "restored": "v{{version}} પર પુનઃસ્થાપિત થયું",
+        "sameContent": "આ વર્ઝનમાં તમારા વર્તમાન વર્ઝન જેવી જ સામગ્રી છે."
       },
       "updatesToast_one": "{{count}} સાચવેલા પ્રોમ્પ્ટમાં નવું શેર કરેલું વર્ઝન છે",
       "updatesToast_other": "{{count}} સાચવેલા પ્રોમ્પ્ટ્સમાં નવું શેર કરેલું વર્ઝન છે"
@@ -483,7 +487,10 @@
         "noVersions": "બીજી કોઈ આવૃત્તિઓ ઉપલબ્ધ નથી.",
         "versionUnavailable": "તે આવૃત્તિ હવે ઉપલબ્ધ નથી. બીજી પસંદ કરો.",
         "downgrade": "v{{version}} પર ડાઉનગ્રેડ કરો",
-        "downgraded": "સ્કિલ v{{version}} પર ડાઉનગ્રેડ થઈ"
+        "downgraded": "સ્કિલ v{{version}} પર ડાઉનગ્રેડ થઈ",
+        "restore": "v{{version}} પુનઃસ્થાપિત કરો",
+        "restored": "v{{version}} પર પુનઃસ્થાપિત થયું",
+        "sameContent": "આ વર્ઝનમાં તમારા વર્તમાન વર્ઝન જેવી જ સામગ્રી છે."
       },
       "empty": {
         "title": "હજી કોઈ સ્કિલ નથી",
