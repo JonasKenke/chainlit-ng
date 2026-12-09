@@ -309,6 +309,13 @@ def _register_inputs_hook(monkeypatch):
                 "required": False,
                 "default": None,
             },
+            {
+                "name": "note",
+                "label": "Note",
+                "type": "text",
+                "required": False,
+                "default": None,
+            },
         ],
     }
     monkeypatch.setitem(config.code.scheduled_task_after_hooks, "alert", entry)
@@ -350,6 +357,8 @@ def test_create_task_with_after_hook_inputs(client, monkeypatch, user):
         {"alert": {"to": "a@b.com", "retries": "two"}},
         {"alert": {"to": "a@b.com", "urgent": "yes"}},
         {"alert": {"to": "a@b.com", "channel": "pigeon"}},
+        {"alert": {"to": 123}},
+        {"alert": {"to": "a@b.com", "note": 42}},
     ],
 )
 def test_create_task_rejects_invalid_after_hook_inputs(
@@ -442,5 +451,64 @@ def test_settings_expose_after_hook_inputs(client, monkeypatch, user):
             "retries",
             "channel",
             "urgent",
+            "note",
         ]
+    teardown()
+
+
+def test_create_task_required_input_satisfied_by_schema_default(
+    client, monkeypatch, user
+):
+    async def _hook(_result, _inputs=None):
+        return None
+
+    monkeypatch.setitem(
+        config.code.scheduled_task_after_hooks,
+        "alert",
+        {
+            "name": "alert",
+            "default": False,
+            "callback": _hook,
+            "inputs": [
+                {
+                    "name": "to",
+                    "label": "Email recipient",
+                    "type": "email",
+                    "required": True,
+                    "default": "fallback@example.com",
+                }
+            ],
+        },
+    )
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    layer.create_scheduled_task.side_effect = lambda value: value
+    with setup(monkeypatch, user, layer):
+        created = client.post(
+            "/project/scheduled-tasks",
+            json={
+                "prompt": "hello",
+                "cron": "0 9 * * 1-5",
+                "timezone": "UTC",
+                "afterHooks": ["alert"],
+                "afterHookInputs": {"alert": {}},
+            },
+        )
+        assert created.status_code == 200
+    teardown()
+
+
+def test_create_task_accepts_empty_optional_text_input(client, monkeypatch, user):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    layer.create_scheduled_task.side_effect = lambda value: value
+    with setup(monkeypatch, user, layer):
+        created = client.post(
+            "/project/scheduled-tasks",
+            json=_create_payload(
+                afterHookInputs={"alert": {"to": "a@b.com", "note": ""}}
+            ),
+        )
+        assert created.status_code == 200
     teardown()

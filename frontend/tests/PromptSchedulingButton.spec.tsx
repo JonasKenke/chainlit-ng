@@ -392,4 +392,62 @@ describe('PromptSchedulingButton', () => {
       'saved@b.com'
     );
   });
+  it('renders boolean and select hook inputs and submits them', async () => {
+    (useConfig as ReturnType<typeof vi.fn>).mockReturnValue({
+      config: {
+        promptScheduling: true,
+        promptGallery: true,
+        scheduledTaskModels: ['🔷 Gemini 3.5 Flash'],
+        chatProfiles: [{ name: 'fast', display_name: 'Fast', default: false }],
+        scheduledTaskAfterHooks: [
+          {
+            name: 'Email',
+            default: true,
+            inputs: [
+              {
+                name: 'to',
+                label: 'Email recipient',
+                type: 'email',
+                required: true
+              },
+              { name: 'urgent', label: 'Urgent', type: 'boolean' },
+              {
+                name: 'channel',
+                label: 'Channel',
+                type: 'select',
+                options: ['email', 'sms']
+              }
+            ]
+          }
+        ]
+      }
+    });
+    renderComponent();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chat.promptScheduling.button' })
+    );
+    fireEvent.click(screen.getByText('chat.promptScheduling.new'));
+    fireEvent.change(
+      screen.getByLabelText('chat.promptScheduling.form.prompt'),
+      { target: { value: 'report' } }
+    );
+    fireEvent.change(screen.getByLabelText('Email recipient *'), {
+      target: { value: 'a@b.com' }
+    });
+    fireEvent.click(screen.getByRole('switch', { name: 'Urgent' }));
+    fireEvent.change(screen.getByLabelText('Channel'), {
+      target: { value: 'sms' }
+    });
+    fireEvent.click(screen.getByText('common.actions.submit'));
+
+    await waitFor(() =>
+      expect(createScheduledTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          afterHookInputs: {
+            Email: { to: 'a@b.com', urgent: true, channel: 'sms' }
+          }
+        })
+      )
+    );
+  });
 });
