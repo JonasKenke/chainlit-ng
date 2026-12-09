@@ -499,6 +499,40 @@ async def test_update_from_source_forces_review_and_marks_seen(
     assert stored.json()["enabled"] is False
 
 
+async def test_skill_downgrade_keeps_newer_source_update_available(
+    api: AsyncClient, data_layer: SQLAlchemyDataLayer
+):
+    source = await create_skill(data_layer, content="v1")
+    await share_skill(api, source["id"], True)
+    copy = (await add_copy(api, source["id"])).json()
+
+    await update_row(data_layer, source, content="v2")
+    versions = await data_layer.list_prompt_versions(source["id"])
+    v2 = next(item for item in versions if item["version"] == 2)
+    v1 = next(item for item in versions if item["version"] == 1)
+
+    with acting_as(READER):
+        upgraded = await api.post(
+            f"/project/skills/{copy['id']}/update-from-source",
+            json={"versionId": v2["id"]},
+        )
+        downgraded = await api.post(
+            f"/project/skills/{copy['id']}/update-from-source",
+            json={"versionId": v1["id"]},
+        )
+        updates = await api.get("/project/skills/updates")
+
+    assert upgraded.status_code == 200
+    assert downgraded.status_code == 200
+    body = downgraded.json()
+    assert body["content"] == "v1"
+    assert body["pinnedVersion"] == 1
+    assert body["pinnedVersionId"] == v1["id"]
+    assert body["version"] == 3
+    assert body["enabled"] is False
+    assert [item["latestVersion"] for item in updates.json()] == [2]
+
+
 async def test_update_from_source_requires_confirm_and_rejects_a_stale_preview(
     api: AsyncClient, data_layer: SQLAlchemyDataLayer
 ):
