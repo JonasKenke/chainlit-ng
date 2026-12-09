@@ -1,4 +1,5 @@
-import { ChevronDown } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { Check, ChevronDown } from 'lucide-react';
 
 import { useTranslation } from '@/components/i18n/Translator';
 import { Button } from '@/components/ui/button';
@@ -73,6 +74,7 @@ export function VersionPicker({
             <DropdownMenuRadioItem
               key={option.id}
               value={option.id}
+              className="px-2 py-2.5 [&>span:first-child]:hidden"
               data-testid={`${testId}-option-${option.id}`}
             >
               <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
@@ -89,6 +91,12 @@ export function VersionPicker({
                 <span className="ml-auto text-xs text-muted-foreground">
                   {formatDate(option.createdAt)}
                 </span>
+                <Check
+                  className={cn(
+                    'size-4 shrink-0',
+                    option.id !== value && 'invisible'
+                  )}
+                />
               </span>
             </DropdownMenuRadioItem>
           ))}

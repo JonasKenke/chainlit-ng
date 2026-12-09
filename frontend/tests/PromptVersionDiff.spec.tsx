@@ -165,7 +165,14 @@ describe('PromptVersionDiff', () => {
     await screen.findByText('new line');
 
     fireEvent.pointerDown(screen.getByTestId('prompt-diff-version'));
-    fireEvent.click(await screen.findByTestId('prompt-diff-version-option-v2'));
+    const optionV2 = await screen.findByTestId('prompt-diff-version-option-v2');
+    // Picker items align with regular menu items (40px rows, flush text);
+    // selection shows as a trailing check instead of a leading radio dot.
+    expect(optionV2.className).toContain('py-2.5');
+    expect(optionV2.className).toContain('px-2');
+    expect(optionV2.className).not.toContain('pl-8');
+    expect(optionV2.querySelector('svg.lucide-check')).toHaveClass('invisible');
+    fireEvent.click(optionV2);
 
     await waitFor(() =>
       expect(mocks.fetchPromptVersion).toHaveBeenLastCalledWith(
