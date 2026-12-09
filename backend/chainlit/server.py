@@ -1,5 +1,4 @@
 import asyncio
-import fnmatch
 import glob
 import hashlib
 import hmac
@@ -108,6 +107,13 @@ from chainlit.mcp_protocol import (
     render_prompt,
 )
 from chainlit.oauth_providers import get_oauth_provider
+from chainlit.origin_guard import (
+    _cors_allow_credentials,
+    _csrf_guard,
+    _is_json_same_origin,
+    _require_same_origin,
+    _socket_origin_allowed,
+)
 from chainlit.prompt_versioning import (
     MAX_DIFF_BYTES,
     MAX_DIFF_ROWS,
@@ -148,6 +154,7 @@ from chainlit.skill import (
     skill_to_markdown,
 )
 from chainlit.state_store import LockNotAcquired, close_state_store, get_state_store
+from chainlit.static_files import _resolve_selected_static_file, _resolve_static_file
 from chainlit.thread_metadata import public_thread
 from chainlit.types import (
     AckPromptUpdateRequest,
@@ -187,6 +194,14 @@ from chainlit.types import (
     UpdateSkillFromSourceRequest,
     UpdateSkillRequest,
     UpdateThreadRequest,
+)
+from chainlit.uploads import (
+    _UPLOAD_STREAM_THRESHOLD,
+    get_max_upload_files,
+    get_max_upload_size_bytes,
+    validate_file_mime_type as validate_file_mime_type,
+    validate_file_size as validate_file_size,
+    validate_file_upload,
 )
 from chainlit.user import PersistedUser, User, redact_sensitive_metadata
 from chainlit.utils import utc_now
@@ -428,102 +443,6 @@ async def request_validation_exception_handler(
     )
 
 
-def _cors_allow_credentials() -> bool:
-    """Resolve CORS credentials without reflecting every origin.
-
-    An unset value enables credentials only for an explicit origin allowlist.
-    A wildcard allowlist keeps the pre-3.1 behavior only when the deployment
-    opts in, because Starlette then reflects any caller's Origin together with
-    ``Access-Control-Allow-Credentials: true``.
-    """
-    configured = config.project.allow_credentials
-    if configured is not None:
-        return configured
-    return "*" not in config.project.allow_origins
-
-
-def _socket_origin_allowed(origin: Optional[str], environ: Dict[str, Any]) -> bool:
-    """Validate a browser Origin for Engine.IO (HTTP polling and WebSocket).
-
-    Same-origin and explicitly configured origins always pass. A wildcard
-    allowlist passes only when login is not required: without an identity
-    there are no credentials for a cross-site handshake to steal. With login
-    enabled a wildcard must not silently authorize cross-site WebSockets.
-    """
-    if not origin:
-        return True
-
-    try:
-        parsed = URL(origin)
-    except Exception:
-        return False
-
-    if not parsed.netloc:
-        return False
-
-    chainlit_url = os.environ.get("CHAINLIT_URL")
-    effective_scheme = None
-    if chainlit_url:
-        try:
-            effective_scheme = URL(chainlit_url).scheme.lower()
-        except Exception:
-            pass
-    if effective_scheme is None:
-        forwarded_proto = str(environ.get("HTTP_X_FORWARDED_PROTO") or "")
-        forwarded_scheme = forwarded_proto.split(",", 1)[0].strip().lower()
-        if forwarded_scheme in ("http", "https"):
-            effective_scheme = forwarded_scheme
-    if effective_scheme is None:
-        scope = environ.get("asgi.scope")
-        if isinstance(scope, dict):
-            scope_scheme = str(scope.get("scheme") or "").lower()
-            effective_scheme = {"ws": "http", "wss": "https"}.get(
-                scope_scheme, scope_scheme
-            )
-    if effective_scheme is None:
-        request_scheme = str(environ.get("wsgi.url_scheme") or "").lower()
-        effective_scheme = {"ws": "http", "wss": "https"}.get(
-            request_scheme, request_scheme
-        )
-    if effective_scheme not in ("http", "https"):
-        # Preserve compatibility for non-browser/internal transports that do
-        # not provide enough scheme information to enforce a comparison.
-        effective_scheme = parsed.scheme.lower()
-
-    host = str(environ.get("HTTP_HOST") or "").lower()
-    if (
-        effective_scheme == parsed.scheme.lower()
-        and host
-        and parsed.netloc.lower() == host
-    ):
-        return True
-
-    if chainlit_url:
-        try:
-            configured = URL(chainlit_url)
-            if (
-                parsed.scheme.lower() == configured.scheme.lower()
-                and parsed.netloc.lower() == configured.netloc.lower()
-            ):
-                return True
-        except Exception:
-            pass
-
-    normalized = origin.rstrip("/")
-    explicit = {
-        candidate.rstrip("/")
-        for candidate in config.project.allow_origins
-        if candidate != "*"
-    }
-    if normalized in explicit:
-        return True
-
-    if "*" in config.project.allow_origins:
-        return not require_login()
-
-    return False
-
-
 _cors_credentials = _cors_allow_credentials()
 if _cors_credentials and "*" in config.project.allow_origins:
     logger.warning(
@@ -664,23 +583,6 @@ app.add_middleware(SafariWebSocketsCompatibleGZipMiddleware)
 app.add_middleware(RequestContextMiddleware)
 
 # config.run.root_path is only set when started with --root-path. Not on submounts.
-_CSRF_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_CSRF_EXEMPT_SUFFIXES = (
-    "/slack/events",
-    "/teams/events",
-    "/auth/oauth/azure-ad-hybrid/callback",
-)
-
-
-async def _csrf_guard(request: Request) -> None:
-    """Require a trusted Origin for every state-changing browser route."""
-    if request.method not in _CSRF_METHODS:
-        return
-    path = request.url.path.rstrip("/") or "/"
-    if path.endswith(_CSRF_EXEMPT_SUFFIXES):
-        return
-    _require_same_origin(request)
-
 
 # Authentication is enforced on the router, not only on handlers that declare
 # ``UserParam``: a new private route cannot be exposed by forgetting the
@@ -695,32 +597,6 @@ public_router = APIRouter(
     prefix=config.run.root_path,
     dependencies=[Depends(_csrf_guard)],
 )
-
-
-def _resolve_static_file(base_path: Path, filename: str) -> Path:
-    """Resolve one request path under base_path, rejecting NUL and escapes.
-
-    ``Path.resolve`` raises ValueError on an embedded NUL; the route used to
-    turn that into an unauthenticated 500.
-    """
-    if "\x00" in filename:
-        raise HTTPException(status_code=400, detail="Invalid filename")
-    try:
-        file_path = (base_path / filename).resolve()
-    except (OSError, ValueError):
-        raise HTTPException(status_code=400, detail="Invalid filename") from None
-    if not is_path_inside(file_path, base_path):
-        raise HTTPException(status_code=400, detail="Invalid filename")
-    return file_path
-
-
-def _resolve_selected_static_file(file_path: str, root_path: Path) -> Path:
-    """Resolve a glob-selected file while confining it to root_path."""
-    try:
-        relative_path = Path(file_path).relative_to(root_path)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid filename") from None
-    return _resolve_static_file(root_path, str(relative_path))
 
 
 @public_router.get("/public/{filename:path}")
@@ -1813,62 +1689,6 @@ def _no_store(response: Response) -> Response:
     """Caller-varying thread responses must never be cached by a shared cache."""
     response.headers["Cache-Control"] = "private, no-store"
     return response
-
-
-def _require_same_origin(request: Request) -> None:
-    """Reject a present cross-origin Origin header on state-changing routes.
-
-    An absent Origin (CLI/API clients) is allowed. Explicit entries in
-    ``project.allow_origins`` are trusted for cross-origin frontends; a
-    wildcard is deliberately not, because it would make the check a no-op.
-    Scheme is part of the comparison: an HTTP page on the HTTPS host must not
-    be able to drive a credentialed login.
-    """
-    origin = request.headers.get("origin")
-    if not origin:
-        return
-
-    try:
-        parsed = URL(origin)
-        origin_scheme = parsed.scheme
-        origin_netloc = parsed.netloc
-    except Exception:
-        origin_scheme = ""
-        origin_netloc = ""
-
-    if origin_scheme not in ("http", "https") or not origin_netloc:
-        raise HTTPException(status_code=403, detail="Cross-origin request rejected")
-
-    # Keep the pre-CHAINLIT_URL downgrade protection: an HTTPS request must not
-    # be driven by an HTTP browser origin, even if the configured external URL
-    # or an explicit allowlist says HTTP.
-    if request.url.scheme == "https" and origin_scheme.lower() != "https":
-        raise HTTPException(status_code=403, detail="Cross-origin request rejected")
-
-    expected = _configured_external_origin(request)
-    if expected is not None:
-        if expected[0] == "https" and origin_scheme.lower() != "https":
-            raise HTTPException(status_code=403, detail="Cross-origin request rejected")
-        if (
-            origin_scheme.lower() == expected[0]
-            and origin_netloc.lower() == expected[1]
-        ):
-            return
-
-    for entry in config.project.allow_origins:
-        if entry == "*":
-            continue
-        try:
-            allowed_origin = URL(entry)
-        except Exception:
-            continue
-        if (
-            allowed_origin.scheme == origin_scheme
-            and allowed_origin.netloc == origin_netloc
-        ):
-            return
-
-    raise HTTPException(status_code=403, detail="Cross-origin request rejected")
 
 
 def _thread_grants_layer() -> BaseDataLayer:
@@ -4767,46 +4587,6 @@ async def delete_user_threads(current_user: UserParam):
         return JSONResponse(content={"success": True, "deleted": deleted})
 
 
-def _configured_external_origin(request: Request) -> Optional[tuple[str, str]]:
-    """Return the browser origin this deployment expects, or None.
-
-    ``CHAINLIT_URL`` is authoritative when configured. A reverse proxy may
-    present a different Host/scheme to the app than the browser used, so the
-    configured external URL must win over the request-derived origin.
-    """
-    chainlit_url = os.environ.get("CHAINLIT_URL")
-    if chainlit_url:
-        parsed = urllib.parse.urlsplit(chainlit_url)
-        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
-            return parsed.scheme.lower(), parsed.netloc.lower()
-        return None
-
-    host = request.headers.get("host")
-    if not host:
-        return None
-    return request.url.scheme.lower(), host.lower()
-
-
-def _is_json_same_origin(request: Request) -> bool:
-    content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    if content_type != "application/json":
-        return False
-    origin = request.headers.get("origin")
-    if not origin:
-        return True
-    parsed = urllib.parse.urlsplit(origin)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        return False
-    # Preserve the original downgrade check: an HTTPS request must not accept
-    # an HTTP Origin solely because CHAINLIT_URL was configured as HTTP.
-    if request.url.scheme == "https" and parsed.scheme.lower() != "https":
-        return False
-    expected = _configured_external_origin(request)
-    return expected is not None and (
-        parsed.scheme.lower() == expected[0] and parsed.netloc.lower() == expected[1]
-    )
-
-
 _APPROVAL_STATUS_BY_DECISION: Dict[str, ApprovalStatus] = {
     "approve": "approved",
     "reject": "rejected",
@@ -6415,129 +6195,6 @@ async def upload_file(
             await form.close()
         if reserved:
             session.uploaded_file_counts[upload_key] -= 1
-
-
-# Bodies above this size are streamed to disk instead of being read into one
-# bytes object. Small uploads keep the existing in-memory path.
-_UPLOAD_STREAM_THRESHOLD = 8 * 1024 * 1024
-_DEFAULT_MAX_UPLOAD_FILES = 20
-_DEFAULT_MAX_UPLOAD_SIZE_MB = 500
-
-
-def _effective_spontaneous(spontaneous):
-    return (
-        config.features.spontaneous_file_upload if spontaneous is None else spontaneous
-    )
-
-
-def get_max_upload_files(
-    spec: Optional[AskFileSpec], spontaneous=None
-) -> Optional[int]:
-    """Return the upload limit for an ask, or for spontaneous uploads."""
-    if spec is not None:
-        return spec.max_files
-
-    spontaneous = _effective_spontaneous(spontaneous)
-    if spontaneous is None:
-        return _DEFAULT_MAX_UPLOAD_FILES
-    return spontaneous.max_files
-
-
-def get_max_upload_size_bytes(
-    spec: Optional[AskFileSpec], spontaneous=None
-) -> Optional[int]:
-    """Return the configured byte cap, the safety default, or None."""
-    if spec is not None:
-        max_size_mb = spec.max_size_mb
-    else:
-        spontaneous = _effective_spontaneous(spontaneous)
-        max_size_mb = (
-            _DEFAULT_MAX_UPLOAD_SIZE_MB
-            if spontaneous is None
-            else spontaneous.max_size_mb
-        )
-    if max_size_mb is None:
-        return None
-    return int(max_size_mb * 1024 * 1024)
-
-
-def validate_file_upload(
-    file: StarletteUploadFile,
-    spec: Optional[AskFileSpec] = None,
-    spontaneous=None,
-):
-    """Validate the file upload as configured in config.features.spontaneous_file_upload or by AskFileSpec
-    for a specific message.
-
-    Args:
-        file (UploadFile): The file to validate.
-        spec (AskFileSpec): The file spec to validate against if any.
-    Raises:
-        ValueError: If the file is not allowed.
-    """
-    spontaneous = _effective_spontaneous(spontaneous)
-    if not spec and spontaneous is not None and not spontaneous.enabled:
-        raise ValueError("File upload is not enabled")
-
-    validate_file_mime_type(file, spec, spontaneous)
-    validate_file_size(file, spec, spontaneous)
-
-
-def validate_file_mime_type(
-    file: StarletteUploadFile, spec: Optional[AskFileSpec], spontaneous=None
-):
-    """Validate the file mime type as configured in config.features.spontaneous_file_upload.
-    Args:
-        file (UploadFile): The file to validate.
-    Raises:
-        ValueError: If the file type is not allowed.
-    """
-
-    spontaneous = _effective_spontaneous(spontaneous)
-    if not spec and (spontaneous is None or spontaneous.accept is None):
-        "Accept is not configured, allowing all file types"
-        return
-
-    accept = spontaneous.accept if not spec else spec.accept
-
-    assert isinstance(accept, List) or isinstance(accept, dict), (
-        "Invalid configuration for spontaneous_file_upload, accept must be a list or a dict"
-    )
-
-    if isinstance(accept, List):
-        for pattern in accept:
-            if fnmatch.fnmatch(str(file.content_type), pattern):
-                return
-    elif isinstance(accept, dict):
-        for pattern, extensions in accept.items():
-            if fnmatch.fnmatch(str(file.content_type), pattern):
-                if len(extensions) == 0:
-                    return
-                for extension in extensions:
-                    if file.filename is not None and file.filename.lower().endswith(
-                        extension.lower()
-                    ):
-                        return
-    raise ValueError("File type not allowed")
-
-
-def validate_file_size(
-    file: StarletteUploadFile, spec: Optional[AskFileSpec], spontaneous=None
-):
-    """Validate the file size as configured in config.features.spontaneous_file_upload.
-    Args:
-        file (UploadFile): The file to validate.
-    Raises:
-        ValueError: If the file size is too large.
-    """
-    if not spec:
-        spontaneous = config.features.spontaneous_file_upload
-        if spontaneous is not None and spontaneous.max_size_mb is None:
-            return
-
-    max_bytes = get_max_upload_size_bytes(spec, spontaneous)
-    if max_bytes is not None and file.size is not None and file.size > max_bytes:
-        raise ValueError("File size too large")
 
 
 @router.get("/project/file/{file_id}")
