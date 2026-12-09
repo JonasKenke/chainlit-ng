@@ -5,7 +5,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from typing import Optional, cast
+from typing import Any, Dict, Optional, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -245,9 +245,100 @@ async def _scheduled_layer(current_user: GenericUser) -> tuple[BaseDataLayer, st
     return data_layer, await _scheduled_user_id(current_user, data_layer)
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _validate_hook_input_value(
+    hook_name: str, field: Dict[str, Any], value: Any
+) -> None:
+    field_type = field["type"]
+    if value == "" and not field.get("required"):
+        return
+    if field_type == "text":
+        valid = isinstance(value, str)
+    elif field_type == "email":
+        valid = isinstance(value, str) and bool(_EMAIL_RE.match(value))
+    elif field_type == "number":
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+    elif field_type == "boolean":
+        valid = isinstance(value, bool)
+    else:  # select
+        valid = value in (field.get("options") or [])
+    if not valid:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid value for input {field['name']} of after-hook {hook_name}",
+        )
+
+
+def _merge_after_hook_inputs(existing: Any, new: Any) -> Dict[str, Any]:
+    """Merge stored per-hook inputs with newly provided values (per hook)."""
+    merged: Dict[str, Any] = {}
+    for source in (existing or {}, new or {}):
+        if not isinstance(source, dict):
+            continue
+        for hook_name, values in source.items():
+            if isinstance(values, dict):
+                merged[hook_name] = {**(merged.get(hook_name) or {}), **values}
+            else:
+                merged[hook_name] = values
+    return merged
+
+
+def _validate_after_hook_inputs(hooks: Any, inputs: Any) -> None:
+    """Validate per-hook input values against the registered input schemas."""
+    available = _cfg().code.scheduled_task_after_hooks
+    selected = set(hooks or [])
+    if inputs is None:
+        inputs = {}
+    if not isinstance(inputs, dict):
+        raise HTTPException(
+            status_code=422, detail="Invalid scheduled task after-hook inputs"
+        )
+    for hook_name, values in inputs.items():
+        if hook_name not in selected:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Inputs provided for unselected after-hook: {hook_name}",
+            )
+        if not isinstance(values, dict):
+            raise HTTPException(
+                status_code=422, detail=f"Invalid inputs for after-hook {hook_name}"
+            )
+        schema = {
+            field["name"]: field
+            for field in (available.get(hook_name) or {}).get("inputs", [])
+        }
+        for field_name, value in values.items():
+            field = schema.get(field_name)
+            if field is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unknown input {field_name} for after-hook {hook_name}",
+                )
+            _validate_hook_input_value(hook_name, field, value)
+    for hook_name in selected:
+        schema = (available.get(hook_name) or {}).get("inputs", [])
+        provided = inputs.get(hook_name) or {}
+        for field in schema:
+            if not field.get("required") or field.get("default") is not None:
+                continue
+            value = provided.get(field["name"])
+            if value is None or value == "":
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Missing required input {field['name']} "
+                        f"for after-hook {hook_name}"
+                    ),
+                )
+
+
 async def _validate_scheduled_payload(
     payload: CreateScheduledTaskRequest | UpdateScheduledTaskRequest,
     current_user: GenericUser,
+    existing_hooks: Any = None,
+    existing_inputs: Any = None,
 ) -> None:
     if payload.prompt is not None:
         try:
@@ -272,6 +363,37 @@ async def _validate_scheduled_payload(
             raise HTTPException(
                 status_code=422, detail="Unknown scheduled task after-hook"
             )
+    hook_inputs = getattr(payload, "afterHookInputs", None)
+    if hook_inputs is not None and isinstance(hook_inputs, dict):
+        merged_hooks = hooks if hooks is not None else (existing_hooks or [])
+        for hook_name in hook_inputs:
+            if hook_name not in merged_hooks:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Inputs provided for unselected after-hook: {hook_name}",
+                )
+        merged_inputs = _merge_after_hook_inputs(existing_inputs, hook_inputs)
+        _validate_after_hook_inputs(
+            merged_hooks,
+            {
+                hook_name: values
+                for hook_name, values in merged_inputs.items()
+                if hook_name in merged_hooks
+            },
+        )
+    elif hook_inputs is not None:
+        raise HTTPException(
+            status_code=422, detail="Invalid scheduled task after-hook inputs"
+        )
+    elif hooks is not None and existing_hooks is not None:
+        _validate_after_hook_inputs(
+            hooks,
+            {
+                hook_name: values
+                for hook_name, values in (existing_inputs or {}).items()
+                if hook_name in hooks
+            },
+        )
     if payload.chatProfile is not None:
         if not _cfg().code.set_chat_profiles:
             raise HTTPException(status_code=422, detail="Unknown chat profile")
@@ -378,7 +500,11 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
                 cfg = _cfg().with_overrides(current_profile.config_overrides)
 
         scheduled_hooks = [
-            {"name": name, "default": bool(value.get("default", True))}
+            {
+                "name": name,
+                "default": bool(value.get("default", True)),
+                "inputs": value.get("inputs", []),
+            }
             for name, value in _cfg().code.scheduled_task_after_hooks.items()
         ]
         scheduled_user = False
@@ -726,6 +852,7 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
             "timezone": timezone_name,
             "enabled": payload.enabled,
             "afterHooks": payload.afterHooks,
+            "afterHookInputs": payload.afterHookInputs or {},
             "nextRunAt": next_run_at(cron, timezone_name)
             .isoformat()
             .replace("+00:00", "Z"),
@@ -752,7 +879,12 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
         existing = await data_layer.get_scheduled_task(task_id)
         if not existing or existing["userId"] != user_id:
             raise HTTPException(status_code=404, detail="Scheduled task not found")
-        await _validate_scheduled_payload(payload, current_user)
+        await _validate_scheduled_payload(
+            payload,
+            current_user,
+            existing_hooks=existing.get("afterHooks") or [],
+            existing_inputs=existing.get("afterHookInputs") or {},
+        )
         updated = cast(ScheduledTaskDict, dict(existing))
         for field in (
             "prompt",
@@ -765,6 +897,21 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
         ):
             if field in payload.model_fields_set:
                 updated[field] = getattr(payload, field)
+        if "afterHookInputs" in payload.model_fields_set or (
+            "afterHooks" in payload.model_fields_set
+        ):
+            existing_inputs = existing.get("afterHookInputs") or {}
+            if "afterHookInputs" in payload.model_fields_set:
+                merged_inputs = _merge_after_hook_inputs(
+                    existing_inputs, payload.afterHookInputs
+                )
+            else:
+                merged_inputs = existing_inputs
+            updated["afterHookInputs"] = {
+                hook_name: values
+                for hook_name, values in merged_inputs.items()
+                if hook_name in (updated.get("afterHooks") or [])
+            }
         updated["prompt"] = validate_prompt(updated["prompt"])
         updated["cron"] = validate_cron(updated["cron"])
         updated["timezone"] = validate_timezone(updated["timezone"])

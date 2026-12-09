@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from chainlit.chat_context import chat_context, chat_contexts
 from chainlit.context import init_http_context
@@ -19,6 +19,17 @@ from chainlit.types import (
 )
 from chainlit.user_session import user_sessions
 from chainlit.utils import utc_now
+
+
+def _resolve_hook_inputs(hook: dict, stored: Any) -> dict:
+    """Merge schema defaults with the task's stored values for one hook."""
+    resolved: dict = {}
+    for field in hook.get("inputs") or []:
+        if field.get("default") is not None:
+            resolved[field["name"]] = field["default"]
+    if isinstance(stored, dict):
+        resolved.update(stored)
+    return resolved
 
 
 class ScheduledTaskWorker:
@@ -256,7 +267,17 @@ class ScheduledTaskWorker:
             if not hook:
                 continue
             try:
-                await hook["callback"](result)
+                stored_inputs = task.get("afterHookInputs")
+                hook_inputs = _resolve_hook_inputs(
+                    hook,
+                    stored_inputs.get(hook_name)
+                    if isinstance(stored_inputs, dict)
+                    else None,
+                )
+                if hook.get("inputs") or hook_inputs:
+                    await hook["callback"](result, hook_inputs)
+                else:
+                    await hook["callback"](result)
             except Exception:
                 if result.status == "success":
                     result.status = "success_with_warnings"

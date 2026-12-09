@@ -4,6 +4,7 @@ import {
   ChatProfile,
   IPrompt,
   IScheduledTask,
+  IScheduledTaskHookInput,
   IScheduledTaskPayload,
   useChainlitStore,
   useConfig,
@@ -40,6 +41,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -48,6 +50,79 @@ import {
   TooltipProvider,
   TooltipTrigger
 } from '@/components/ui/tooltip';
+
+const HookInputField = ({
+  hook,
+  field,
+  value,
+  onChange
+}: {
+  hook: string;
+  field: IScheduledTaskHookInput;
+  value: string | number | boolean | undefined;
+  onChange: (value: string | number | boolean) => void;
+}) => {
+  const id = `scheduled-task-hook-${hook}-${field.name}`;
+  const label = (
+    <>
+      {field.label}
+      {field.required ? ' *' : ''}
+    </>
+  );
+  if (field.type === 'boolean') {
+    return (
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={id} className="text-sm">
+          {label}
+        </label>
+        <Switch
+          id={id}
+          checked={value === true}
+          onCheckedChange={(checked) => onChange(checked)}
+        />
+      </div>
+    );
+  }
+  return (
+    <div>
+      <label htmlFor={id} className="text-sm font-medium">
+        {label}
+      </label>
+      {field.type === 'select' ? (
+        <select
+          id={id}
+          className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          value={value === undefined ? '' : String(value)}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          <option value="" />
+          {(field.options ?? []).map((option) => (
+            <option key={option} value={option}>
+              {option}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <Input
+          id={id}
+          className="mt-1"
+          type={field.type === 'number' ? 'number' : field.type}
+          value={value === undefined ? '' : String(value)}
+          required={field.required}
+          onChange={(event) =>
+            onChange(
+              field.type === 'number'
+                ? event.target.value === ''
+                  ? ''
+                  : Number(event.target.value)
+                : event.target.value
+            )
+          }
+        />
+      )}
+    </div>
+  );
+};
 
 interface Props {
   disabled?: boolean;
@@ -65,6 +140,7 @@ interface FormState {
   customDay: number;
   customTime: string;
   afterHooks: string[];
+  afterHookInputs: Record<string, Record<string, string | number | boolean>>;
 }
 
 const presetCrons = {
@@ -174,17 +250,36 @@ const customValuesFromCron = (cron: string) => {
   return customDefaults;
 };
 
-const emptyForm = (
-  hooks: { name: string; default: boolean }[],
-  model = ''
-): FormState => ({
+type HookLike = {
+  name: string;
+  default: boolean;
+  inputs?: IScheduledTaskHookInput[];
+};
+
+const hookInputDefaults = (hooks: HookLike[]) => {
+  const values: FormState['afterHookInputs'] = {};
+  for (const hook of hooks) {
+    const fields = hook.inputs ?? [];
+    if (!fields.length) continue;
+    values[hook.name] = {};
+    for (const field of fields) {
+      if (field.default !== undefined && field.default !== null) {
+        values[hook.name][field.name] = field.default;
+      }
+    }
+  }
+  return values;
+};
+
+const emptyForm = (hooks: HookLike[], model = ''): FormState => ({
   prompt: '',
   chatProfile: '',
   model,
   cron: presetCrons.daily,
   recurrence: 'daily',
   ...customDefaults,
-  afterHooks: hooks.filter((hook) => hook.default).map((hook) => hook.name)
+  afterHooks: hooks.filter((hook) => hook.default).map((hook) => hook.name),
+  afterHookInputs: hookInputDefaults(hooks)
 });
 
 const taskForm = (
@@ -201,7 +296,8 @@ const taskForm = (
   cron: task.cron,
   recurrence: recurrenceForCron(task.cron),
   ...customValuesFromCron(task.cron),
-  afterHooks: task.afterHooks
+  afterHooks: task.afterHooks,
+  afterHookInputs: task.afterHookInputs ?? {}
 });
 
 const errorMessage = (error: unknown, fallback: string) => {
@@ -364,6 +460,22 @@ export function PromptSchedulingButton({ disabled = false }: Props) {
         hooks.some((hook) => hook.name === name)
       )
     };
+    const afterHookInputs: NonNullable<
+      IScheduledTaskPayload['afterHookInputs']
+    > = {};
+    for (const hookName of payload.afterHooks ?? []) {
+      const hook = hooks.find((candidate) => candidate.name === hookName);
+      const cleaned: Record<string, string | number | boolean> = {};
+      for (const field of hook?.inputs ?? []) {
+        const raw = form.afterHookInputs[hookName]?.[field.name];
+        if (raw === undefined || raw === '') continue;
+        cleaned[field.name] = field.type === 'number' ? Number(raw) : raw;
+      }
+      if (Object.keys(cleaned).length > 0) {
+        afterHookInputs[hookName] = cleaned;
+      }
+    }
+    payload.afterHookInputs = afterHookInputs;
     if (showProfileSelector) {
       payload.chatProfile = form.chatProfile || null;
     }
@@ -410,6 +522,22 @@ export function PromptSchedulingButton({ disabled = false }: Props) {
     key: K,
     value: FormState[K]
   ) => setForm((current) => ({ ...current, [key]: value }));
+
+  const setHookInput = (
+    hookName: string,
+    fieldName: string,
+    value: string | number | boolean
+  ) =>
+    setForm((current) => ({
+      ...current,
+      afterHookInputs: {
+        ...current.afterHookInputs,
+        [hookName]: {
+          ...(current.afterHookInputs[hookName] ?? {}),
+          [fieldName]: value
+        }
+      }
+    }));
 
   const setCustomField = <K extends CustomField>(key: K, value: FormState[K]) =>
     setForm((current) => {
@@ -779,26 +907,40 @@ export function PromptSchedulingButton({ disabled = false }: Props) {
                   </legend>
                   {hooks.map((hook) => {
                     const id = `scheduled-task-hook-${hook.name}`;
+                    const enabled = form.afterHooks.includes(hook.name);
                     return (
-                      <div
-                        key={hook.name}
-                        className="flex items-center justify-between gap-2 text-sm"
-                      >
-                        <label htmlFor={id}>{hook.name}</label>
-                        <Switch
-                          id={id}
-                          checked={form.afterHooks.includes(hook.name)}
-                          onCheckedChange={(checked) =>
-                            setFormField(
-                              'afterHooks',
-                              checked
-                                ? [...form.afterHooks, hook.name]
-                                : form.afterHooks.filter(
-                                    (name) => name !== hook.name
-                                  )
-                            )
-                          }
-                        />
+                      <div key={hook.name} className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <label htmlFor={id}>{hook.name}</label>
+                          <Switch
+                            id={id}
+                            checked={enabled}
+                            onCheckedChange={(checked) =>
+                              setFormField(
+                                'afterHooks',
+                                checked
+                                  ? [...form.afterHooks, hook.name]
+                                  : form.afterHooks.filter(
+                                      (name) => name !== hook.name
+                                    )
+                              )
+                            }
+                          />
+                        </div>
+                        {enabled &&
+                          (hook.inputs ?? []).map((field) => (
+                            <HookInputField
+                              key={field.name}
+                              hook={hook.name}
+                              field={field}
+                              value={
+                                form.afterHookInputs[hook.name]?.[field.name]
+                              }
+                              onChange={(value) =>
+                                setHookInput(hook.name, field.name, value)
+                              }
+                            />
+                          ))}
                       </div>
                     );
                   })}

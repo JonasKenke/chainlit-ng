@@ -298,4 +298,98 @@ describe('PromptSchedulingButton', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Invalid timezone')
     );
   });
+  it('collects per-hook input fields and submits them', async () => {
+    (useConfig as ReturnType<typeof vi.fn>).mockReturnValue({
+      config: {
+        promptScheduling: true,
+        promptGallery: true,
+        scheduledTaskModels: ['🔷 Gemini 3.5 Flash'],
+        chatProfiles: [{ name: 'fast', display_name: 'Fast', default: false }],
+        scheduledTaskAfterHooks: [
+          {
+            name: 'Email',
+            default: true,
+            inputs: [
+              {
+                name: 'to',
+                label: 'Email recipient',
+                type: 'email',
+                required: true
+              },
+              {
+                name: 'retries',
+                label: 'Retries',
+                type: 'number',
+                default: 3
+              }
+            ]
+          }
+        ]
+      }
+    });
+    renderComponent();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chat.promptScheduling.button' })
+    );
+    fireEvent.click(screen.getByText('chat.promptScheduling.new'));
+    fireEvent.change(
+      screen.getByLabelText('chat.promptScheduling.form.prompt'),
+      { target: { value: 'report' } }
+    );
+    fireEvent.change(screen.getByLabelText('Email recipient *'), {
+      target: { value: 'a@b.com' }
+    });
+    fireEvent.click(screen.getByText('common.actions.submit'));
+
+    await waitFor(() =>
+      expect(createScheduledTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          afterHooks: ['Email'],
+          afterHookInputs: { Email: { to: 'a@b.com', retries: 3 } }
+        })
+      )
+    );
+  });
+
+  it('prefills hook inputs when editing a schedule', async () => {
+    (useConfig as ReturnType<typeof vi.fn>).mockReturnValue({
+      config: {
+        promptScheduling: true,
+        promptGallery: true,
+        scheduledTaskModels: ['🔷 Gemini 3.5 Flash'],
+        chatProfiles: [{ name: 'fast', display_name: 'Fast', default: false }],
+        scheduledTaskAfterHooks: [
+          {
+            name: 'Email',
+            default: true,
+            inputs: [
+              {
+                name: 'to',
+                label: 'Email recipient',
+                type: 'email',
+                required: true
+              }
+            ]
+          }
+        ]
+      }
+    });
+    currentTasks = [
+      { ...task, afterHookInputs: { Email: { to: 'saved@b.com' } } }
+    ];
+    renderComponent();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'chat.promptScheduling.button' })
+    );
+    await waitFor(() => screen.getByText('Existing prompt'));
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'chat.promptScheduling.actions.edit'
+      })
+    );
+
+    expect(screen.getByLabelText('Email recipient *')).toHaveValue(
+      'saved@b.com'
+    );
+  });
 });

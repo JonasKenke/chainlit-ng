@@ -9,6 +9,7 @@ export interface IScheduledTask {
   timezone: string;
   enabled: boolean;
   afterHooks: string[];
+  afterHookInputs?: Record<string, Record<string, ScheduledHookInputValue>>;
   nextRunAt: string;
   manualRunRequestedAt: string | null;
   lastRunAt: string | null;
@@ -21,9 +22,21 @@ export interface IScheduledTask {
   updatedAt: string;
 }
 
+export type ScheduledHookInputValue = string | number | boolean;
+
+export interface IScheduledTaskHookInput {
+  name: string;
+  label: string;
+  type: 'text' | 'email' | 'number' | 'boolean' | 'select';
+  required?: boolean;
+  default?: ScheduledHookInputValue | null;
+  options?: string[];
+}
+
 export interface IScheduledTaskHook {
   name: string;
   default: boolean;
+  inputs?: IScheduledTaskHookInput[];
 }
 
 export interface IScheduledTaskPayload {
@@ -34,6 +47,7 @@ export interface IScheduledTaskPayload {
   timezone: string;
   enabled?: boolean;
   afterHooks?: string[];
+  afterHookInputs?: Record<string, Record<string, ScheduledHookInputValue>>;
 }
 
 export interface IScheduledTaskUpdate {
@@ -44,4 +58,5 @@ export interface IScheduledTaskUpdate {
   timezone?: string;
   enabled?: boolean;
   afterHooks?: string[];
+  afterHookInputs?: Record<string, Record<string, ScheduledHookInputValue>>;
 }

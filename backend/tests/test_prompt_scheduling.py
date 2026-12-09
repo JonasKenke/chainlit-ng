@@ -215,3 +215,232 @@ def test_model_requires_model_callback(client, monkeypatch, user):
     teardown()
     assert response.status_code == 422
     assert response.json()["detail"] == "Unknown scheduled task model"
+
+
+def test_after_hook_inputs_schema_validation(test_config):
+    async def _hook(_result, _inputs=None):
+        return None
+
+    with pytest.raises(ValueError, match="invalid scheduled task hook input name"):
+        after_scheduled_task("BadSchema", inputs=[{"name": "Not Snake"}])(_hook)
+    with pytest.raises(ValueError, match="duplicate"):
+        after_scheduled_task(
+            "BadSchema",
+            inputs=[{"name": "to"}, {"name": "to"}],
+        )(_hook)
+    with pytest.raises(ValueError, match="unsupported"):
+        after_scheduled_task("BadSchema", inputs=[{"name": "to", "type": "password"}])(
+            _hook
+        )
+    with pytest.raises(ValueError, match="requires string options"):
+        after_scheduled_task("BadSchema", inputs=[{"name": "mode", "type": "select"}])(
+            _hook
+        )
+    with pytest.raises(ValueError, match="only valid for type select"):
+        after_scheduled_task(
+            "BadSchema", inputs=[{"name": "to", "type": "text", "options": ["a"]}]
+        )(_hook)
+
+    @after_scheduled_task(
+        "Alert",
+        default=False,
+        inputs=[
+            {"name": "to", "type": "email", "required": True},
+            {"name": "retries", "label": "Retries", "type": "number", "default": 3},
+        ],
+    )
+    async def alert(_result, _inputs):
+        return None
+
+    entry = test_config.code.scheduled_task_after_hooks["Alert"]
+    assert entry["inputs"] == [
+        {
+            "name": "to",
+            "label": "to",
+            "type": "email",
+            "required": True,
+            "default": None,
+        },
+        {
+            "name": "retries",
+            "label": "Retries",
+            "type": "number",
+            "required": False,
+            "default": 3,
+        },
+    ]
+
+
+def _register_inputs_hook(monkeypatch):
+    async def _hook(_result, _inputs=None):
+        return None
+
+    entry = {
+        "name": "alert",
+        "default": False,
+        "callback": _hook,
+        "inputs": [
+            {
+                "name": "to",
+                "label": "Email recipient",
+                "type": "email",
+                "required": True,
+                "default": None,
+            },
+            {
+                "name": "retries",
+                "label": "Retries",
+                "type": "number",
+                "required": False,
+                "default": 3,
+            },
+            {
+                "name": "channel",
+                "label": "Channel",
+                "type": "select",
+                "required": False,
+                "default": None,
+                "options": ["email", "sms"],
+            },
+            {
+                "name": "urgent",
+                "label": "Urgent",
+                "type": "boolean",
+                "required": False,
+                "default": None,
+            },
+        ],
+    }
+    monkeypatch.setitem(config.code.scheduled_task_after_hooks, "alert", entry)
+    return entry
+
+
+def _create_payload(**overrides):
+    payload = {
+        "prompt": "hello",
+        "cron": "0 9 * * 1-5",
+        "timezone": "UTC",
+        "afterHooks": ["alert"],
+        "afterHookInputs": {"alert": {"to": "a@b.com"}},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_create_task_with_after_hook_inputs(client, monkeypatch, user):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    layer.create_scheduled_task.side_effect = lambda value: value
+    with setup(monkeypatch, user, layer):
+        created = client.post("/project/scheduled-tasks", json=_create_payload())
+        assert created.status_code == 200
+        assert created.json()["afterHookInputs"] == {"alert": {"to": "a@b.com"}}
+        stored = layer.create_scheduled_task.await_args.args[0]
+        assert stored["afterHookInputs"] == {"alert": {"to": "a@b.com"}}
+    teardown()
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        {"alert": {}},  # missing required "to"
+        {"alert": {"to": "not-an-email"}},
+        {"alert": {"to": "a@b.com", "unknown": 1}},
+        {"alert": {"to": "a@b.com", "retries": "two"}},
+        {"alert": {"to": "a@b.com", "urgent": "yes"}},
+        {"alert": {"to": "a@b.com", "channel": "pigeon"}},
+    ],
+)
+def test_create_task_rejects_invalid_after_hook_inputs(
+    client, monkeypatch, user, inputs
+):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    with setup(monkeypatch, user, layer):
+        response = client.post(
+            "/project/scheduled-tasks",
+            json=_create_payload(afterHookInputs=inputs),
+        )
+        assert response.status_code == 422
+        layer.create_scheduled_task.assert_not_awaited()
+    teardown()
+
+
+def test_create_task_rejects_inputs_for_unselected_hook(client, monkeypatch, user):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    with setup(monkeypatch, user, layer):
+        response = client.post(
+            "/project/scheduled-tasks",
+            json=_create_payload(afterHooks=[]),
+        )
+        assert response.status_code == 422
+        assert "unselected" in response.json()["detail"]
+        layer.create_scheduled_task.assert_not_awaited()
+    teardown()
+
+
+def test_update_task_after_hook_inputs_merge_and_prune(client, monkeypatch, user, task):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    existing = {
+        **task,
+        "afterHooks": ["alert"],
+        "afterHookInputs": {"alert": {"to": "old@b.com", "retries": 1}},
+    }
+    layer.get_user.return_value = user
+    layer.get_scheduled_task.return_value = existing
+    layer.update_scheduled_task.side_effect = lambda value: value
+    with setup(monkeypatch, user, layer):
+        updated = client.put(
+            "/project/scheduled-tasks/task-1",
+            json={"afterHookInputs": {"alert": {"to": "new@b.com"}}},
+        )
+        assert updated.status_code == 200
+        stored = layer.update_scheduled_task.await_args.args[0]
+        assert stored["afterHookInputs"] == {"alert": {"to": "new@b.com", "retries": 1}}
+
+        layer.update_scheduled_task.reset_mock()
+        pruned = client.put("/project/scheduled-tasks/task-1", json={"afterHooks": []})
+        assert pruned.status_code == 200
+        stored = layer.update_scheduled_task.await_args.args[0]
+        assert stored["afterHookInputs"] == {}
+    teardown()
+
+
+def test_update_task_adding_hook_without_required_input_rejected(
+    client, monkeypatch, user, task
+):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    layer.get_scheduled_task.return_value = {**task, "afterHooks": []}
+    with setup(monkeypatch, user, layer):
+        response = client.put(
+            "/project/scheduled-tasks/task-1", json={"afterHooks": ["alert"]}
+        )
+        assert response.status_code == 422
+        assert "Missing required input to" in response.json()["detail"]
+        layer.update_scheduled_task.assert_not_awaited()
+    teardown()
+
+
+def test_settings_expose_after_hook_inputs(client, monkeypatch, user):
+    _register_inputs_hook(monkeypatch)
+    layer = AsyncMock(spec=BaseDataLayer)
+    layer.get_user.return_value = user
+    with setup(monkeypatch, user, layer):
+        response = client.get("/project/settings")
+        assert response.status_code == 200
+        hooks = response.json()["scheduledTaskAfterHooks"]
+        alert = next(hook for hook in hooks if hook["name"] == "alert")
+        assert [field["name"] for field in alert["inputs"]] == [
+            "to",
+            "retries",
+            "channel",
+            "urgent",
+        ]
+    teardown()

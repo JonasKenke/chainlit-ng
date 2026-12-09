@@ -126,6 +126,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Scheduled-task after-hooks can declare per-task input fields (text, email,
+  number, boolean, select) that are rendered in the schedule form, validated
+  on save, stored with the task, and passed to the hook at runtime.
 - Restore older versions of owned prompts and skills from their version
   history: restoring appends a new version with the older content, so the
   history stays intact and the newer content can be restored again later.
@@ -139,6 +142,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   resolution from `server.py` into `origin_guard.py`, `uploads.py`, and
   `static_files.py` (behavior unchanged, names re-exported from
   `chainlit.server`).
+- Refactor: split `server.py` routes into domain modules (`routes_auth.py`,
+  `routes_prompts.py`, `routes_skills.py`, `routes_threads.py`,
+  `routes_files.py`, `routes_approvals.py`, `routes_misc.py`,
+  `routes_mcp.py`) with shared helpers in `route_helpers.py`; `server.py`
+  shrinks from ~6700 to ~800 lines (behavior unchanged, monkeypatch seams
+  on `chainlit.server` preserved).
 
 ### Inherited from 2.12
 

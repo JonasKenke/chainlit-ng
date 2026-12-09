@@ -1,3 +1,5 @@
+import type { IScheduledTaskHookInput } from './scheduledTask';
+
 export interface IStarter {
   label: string;
   message: string;
@@ -115,7 +117,11 @@ export interface IChainlitConfig {
   /** Skill sharing, history, pins and update notices are available. */
   skillsSharing?: boolean;
   promptScheduling?: boolean;
-  scheduledTaskAfterHooks?: { name: string; default: boolean }[];
+  scheduledTaskAfterHooks?: {
+    name: string;
+    default: boolean;
+    inputs?: IScheduledTaskHookInput[];
+  }[];
   scheduledTaskModels?: string[];
   chatProfiles: ChatProfile[];
   starters?: IStarter[];

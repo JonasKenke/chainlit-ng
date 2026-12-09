@@ -758,6 +758,7 @@ class ScheduledTaskDict(TypedDict):
     timezone: str
     enabled: bool
     afterHooks: List[str]
+    afterHookInputs: NotRequired[Dict[str, Dict[str, Any]]]
     nextRunAt: str
     manualRunRequestedAt: Optional[str]
     lastRunAt: Optional[str]
@@ -778,6 +779,7 @@ class CreateScheduledTaskRequest(BaseModel):
     timezone: str
     enabled: bool = True
     afterHooks: List[str] = Field(default_factory=list)
+    afterHookInputs: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 
 class UpdateScheduledTaskRequest(BaseModel):
@@ -788,6 +790,7 @@ class UpdateScheduledTaskRequest(BaseModel):
     timezone: Optional[str] = None
     enabled: Optional[bool] = None
     afterHooks: Optional[List[str]] = None
+    afterHookInputs: Optional[Dict[str, Dict[str, Any]]] = None
 
 
 class ScheduledTaskCompletion(BaseModel):

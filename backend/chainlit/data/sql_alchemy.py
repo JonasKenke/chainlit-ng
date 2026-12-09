@@ -2975,6 +2975,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
                 "timezone" TEXT NOT NULL,
                 "enabled" BOOLEAN NOT NULL DEFAULT TRUE,
                 "afterHooks" TEXT NOT NULL DEFAULT '[]',
+                "afterHookInputs" TEXT NOT NULL DEFAULT '{}',
                 "nextRunAt" TEXT NOT NULL,
                 "manualRunRequestedAt" TEXT,
                 "lastRunAt" TEXT,
@@ -2989,24 +2990,31 @@ class SQLAlchemyDataLayer(BaseDataLayer):
             """,
             {},
         )
-        if self.engine.dialect.name == "sqlite":
-            columns = await self.execute_sql("PRAGMA table_info(scheduled_tasks)", {})
-            has_model = isinstance(columns, list) and any(
-                row.get("name") == "model" for row in columns
-            )
-        else:
-            columns = await self.execute_sql(
-                """
-                SELECT column_name FROM information_schema.columns
-                WHERE table_name = 'scheduled_tasks' AND column_name = :column
-                """,
-                {"column": "model"},
-            )
-            has_model = isinstance(columns, list) and bool(columns)
-        if not has_model:
-            await self.execute_sql(
-                'ALTER TABLE scheduled_tasks ADD COLUMN "model" TEXT', {}
-            )
+        for column, ddl in (
+            ("model", 'ALTER TABLE scheduled_tasks ADD COLUMN "model" TEXT'),
+            (
+                "afterHookInputs",
+                "ALTER TABLE scheduled_tasks ADD COLUMN \"afterHookInputs\" TEXT NOT NULL DEFAULT '{}'",
+            ),
+        ):
+            if self.engine.dialect.name == "sqlite":
+                columns = await self.execute_sql(
+                    "PRAGMA table_info(scheduled_tasks)", {}
+                )
+                has_column = isinstance(columns, list) and any(
+                    row.get("name") == column for row in columns
+                )
+            else:
+                columns = await self.execute_sql(
+                    """
+                    SELECT column_name FROM information_schema.columns
+                    WHERE table_name = 'scheduled_tasks' AND column_name = :column
+                    """,
+                    {"column": column},
+                )
+                has_column = isinstance(columns, list) and bool(columns)
+            if not has_column:
+                await self.execute_sql(ddl, {})
 
         for column, name in (
             ("userId", "idx_scheduled_tasks_user"),
@@ -3025,6 +3033,12 @@ class SQLAlchemyDataLayer(BaseDataLayer):
         hooks = row.get("afterHooks", [])
         if isinstance(hooks, str):
             hooks = json.loads(hooks or "[]")
+        hook_inputs = row.get("afterHookInputs") or {}
+        if isinstance(hook_inputs, str):
+            try:
+                hook_inputs = json.loads(hook_inputs or "{}")
+            except (TypeError, ValueError):
+                hook_inputs = {}
         return ScheduledTaskDict(
             id=row["id"],
             userId=row["userId"],
@@ -3036,6 +3050,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
             timezone=row["timezone"],
             enabled=bool(row["enabled"]),
             afterHooks=hooks,
+            afterHookInputs=hook_inputs if isinstance(hook_inputs, dict) else {},
             nextRunAt=row["nextRunAt"],
             manualRunRequestedAt=row.get("manualRunRequestedAt"),
             lastRunAt=row.get("lastRunAt"),
@@ -3055,13 +3070,14 @@ class SQLAlchemyDataLayer(BaseDataLayer):
         await self.execute_sql(
             """
             INSERT INTO scheduled_tasks
-            ("id", "userId", "userIdentifier", "prompt", "chatProfile", "model", "cron", "timezone", "enabled", "afterHooks", "nextRunAt", "manualRunRequestedAt", "lastRunAt", "lastStatus", "lastError", "lastThreadId", "leaseId", "leaseUntil", "createdAt", "updatedAt")
-            VALUES (:id, :userId, :userIdentifier, :prompt, :chatProfile, :model, :cron, :timezone, :enabled, :afterHooks, :nextRunAt, :manualRunRequestedAt, :lastRunAt, :lastStatus, :lastError, :lastThreadId, :leaseId, :leaseUntil, :createdAt, :updatedAt)
+            ("id", "userId", "userIdentifier", "prompt", "chatProfile", "model", "cron", "timezone", "enabled", "afterHooks", "afterHookInputs", "nextRunAt", "manualRunRequestedAt", "lastRunAt", "lastStatus", "lastError", "lastThreadId", "leaseId", "leaseUntil", "createdAt", "updatedAt")
+            VALUES (:id, :userId, :userIdentifier, :prompt, :chatProfile, :model, :cron, :timezone, :enabled, :afterHooks, :afterHookInputs, :nextRunAt, :manualRunRequestedAt, :lastRunAt, :lastStatus, :lastError, :lastThreadId, :leaseId, :leaseUntil, :createdAt, :updatedAt)
             """,
             {
                 **task,
                 "model": task.get("model"),
                 "afterHooks": json.dumps(task["afterHooks"]),
+                "afterHookInputs": json.dumps(task.get("afterHookInputs") or {}),
             },
         )
         return task
@@ -3097,7 +3113,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
             """
             UPDATE scheduled_tasks SET "userId"=:userId, "userIdentifier"=:userIdentifier, "prompt"=:prompt,
             "chatProfile"=:chatProfile, "model"=:model, "cron"=:cron, "timezone"=:timezone, "enabled"=:enabled,
-            "afterHooks"=:afterHooks, "nextRunAt"=:nextRunAt, "manualRunRequestedAt"=:manualRunRequestedAt,
+            "afterHooks"=:afterHooks, "afterHookInputs"=:afterHookInputs, "nextRunAt"=:nextRunAt, "manualRunRequestedAt"=:manualRunRequestedAt,
             "lastRunAt"=:lastRunAt, "lastStatus"=:lastStatus, "lastError"=:lastError, "lastThreadId"=:lastThreadId,
             "updatedAt"=:updatedAt WHERE "id"=:id
             """,
@@ -3105,6 +3121,7 @@ class SQLAlchemyDataLayer(BaseDataLayer):
                 **task,
                 "model": task.get("model"),
                 "afterHooks": json.dumps(task["afterHooks"]),
+                "afterHookInputs": json.dumps(task.get("afterHookInputs") or {}),
             },
         )
         return task

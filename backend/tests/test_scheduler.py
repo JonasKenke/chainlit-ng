@@ -263,3 +263,108 @@ async def test_lease_loss_stops_execution_before_hooks(task, monkeypatch, renewa
     assert started.is_set() is (len(renewals) > 3)
     hook.assert_not_awaited()
     layer.complete_scheduled_task_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hook_with_inputs_receives_values_and_schema_defaults(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    layer.complete_scheduled_task_run.return_value = True
+    received = {}
+
+    async def send_output(_message):
+        await Message(content="answer").send()
+
+    async def hook(result, inputs):
+        received["result"] = result
+        received["inputs"] = inputs
+
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
+    config.code.on_chat_start = AsyncMock()
+    config.code.on_message = AsyncMock(side_effect=send_output)
+    config.code.scheduled_task_after_hooks = {
+        "alert": {
+            "name": "alert",
+            "default": True,
+            "callback": hook,
+            "inputs": [
+                {
+                    "name": "to",
+                    "label": "To",
+                    "type": "email",
+                    "required": True,
+                    "default": None,
+                },
+                {
+                    "name": "retries",
+                    "label": "Retries",
+                    "type": "number",
+                    "required": False,
+                    "default": 3,
+                },
+            ],
+        }
+    }
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    alert_task = {
+        **task,
+        "afterHooks": ["alert"],
+        "afterHookInputs": {"alert": {"to": "a@b.com"}},
+    }
+    try:
+        await ScheduledTaskWorker(layer).run_task(alert_task)
+    finally:
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
+
+    assert received["inputs"] == {"to": "a@b.com", "retries": 3}
+    assert received["result"].outputMessages == ["answer"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_hook_without_inputs_called_with_result_only(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    layer.complete_scheduled_task_run.return_value = True
+
+    async def send_output(_message):
+        await Message(content="answer").send()
+
+    hook = AsyncMock()
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
+    config.code.on_chat_start = AsyncMock()
+    config.code.on_message = AsyncMock(side_effect=send_output)
+    config.code.scheduled_task_after_hooks = {
+        "notify": {"name": "notify", "default": True, "callback": hook}
+    }
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    legacy_task = {**task, "afterHooks": ["notify"]}
+    try:
+        await ScheduledTaskWorker(layer).run_task(legacy_task)
+    finally:
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
+
+    hook.assert_awaited_once()
+    assert len(hook.await_args.args) == 1
+    assert hook.await_args.args[0].outputMessages == ["answer"]

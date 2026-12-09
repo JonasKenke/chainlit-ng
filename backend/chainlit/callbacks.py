@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union, overload
 
 from fastapi import Request, Response
@@ -18,7 +19,6 @@ from chainlit.session import WebsocketSession
 from chainlit.step import Step, step
 from chainlit.types import (
     ChatProfile,
-    ScheduledTaskResult,
     Starter,
     StarterCategory,
     ThreadDict,
@@ -26,20 +26,89 @@ from chainlit.types import (
 from chainlit.user import User
 from chainlit.utils import wrap_user_function
 
+_HOOK_INPUT_TYPES = {"text", "email", "number", "boolean", "select"}
+_HOOK_INPUT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
-def after_scheduled_task(name: str, default: bool = True):
-    """Register a named hook executed after a scheduled prompt run."""
+
+def _validate_hook_inputs_schema(
+    inputs: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Validate and normalize an after-hook input field schema."""
+    if inputs is None:
+        return []
+    if not isinstance(inputs, list):
+        raise ValueError("scheduled task hook inputs must be a list")
+    seen: set = set()
+    normalized: List[Dict[str, Any]] = []
+    for field in inputs:
+        if not isinstance(field, dict):
+            raise ValueError("scheduled task hook input fields must be objects")
+        name = field.get("name")
+        if not isinstance(name, str) or not _HOOK_INPUT_NAME.match(name):
+            raise ValueError(f"invalid scheduled task hook input name: {name!r}")
+        if name in seen:
+            raise ValueError(f"duplicate scheduled task hook input name: {name}")
+        seen.add(name)
+        field_type = field.get("type", "text")
+        if field_type not in _HOOK_INPUT_TYPES:
+            raise ValueError(
+                f"unsupported scheduled task hook input type: {field_type!r}"
+            )
+        options = field.get("options")
+        if field_type == "select":
+            if (
+                not isinstance(options, list)
+                or not options
+                or not all(isinstance(option, str) for option in options)
+            ):
+                raise ValueError(
+                    f"scheduled task hook input {name} of type select "
+                    "requires string options"
+                )
+        elif options is not None:
+            raise ValueError(
+                f"scheduled task hook input {name} options are only "
+                "valid for type select"
+            )
+        normalized.append(
+            {
+                "name": name,
+                "label": str(field.get("label") or name),
+                "type": field_type,
+                "required": bool(field.get("required", False)),
+                "default": field.get("default"),
+                **({"options": list(options or [])} if field_type == "select" else {}),
+            }
+        )
+    return normalized
+
+
+def after_scheduled_task(
+    name: str,
+    default: bool = True,
+    inputs: Optional[List[Dict[str, Any]]] = None,
+):
+    """Register a named hook executed after a scheduled prompt run.
+
+    Hooks may declare ``inputs``: per-task fields (text/email/number/
+    boolean/select) the user fills in when scheduling a prompt. At runtime
+    hooks with an input schema (or stored input values) are called as
+    ``hook(result, inputs)``; single-argument hooks keep receiving only
+    the result.
+    """
     if not isinstance(name, str) or not name.strip():
         raise ValueError("scheduled task hook name must not be empty")
     key = name.strip()
+    schema = _validate_hook_inputs_schema(inputs)
 
-    def register(func: Callable[[ScheduledTaskResult], Any]) -> Callable:
+    def register(func: Callable[..., Any]) -> Callable:
         if key in config.code.scheduled_task_after_hooks:
             raise ValueError(f"scheduled task hook already registered: {key}")
         config.code.scheduled_task_after_hooks[key] = {
             "name": key,
             "default": bool(default),
             "callback": wrap_user_function(func, with_task=False),
+            "inputs": schema,
         }
         return func
 

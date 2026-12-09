@@ -86,6 +86,30 @@ async def test_notification(result: cl.ScheduledTaskResult):
 
 Only hooks selected for a task run. Keep unconditional logging in the application logger or callback, not as an optional hook.
 
+Hooks can declare per-task input fields that are rendered in the schedule form
+when the hook is enabled and stored with the task:
+
+```python
+@cl.after_scheduled_task(
+    "Email",
+    default=False,
+    inputs=[
+        {"name": "to", "label": "Email recipient", "type": "email", "required": True},
+        {"name": "retries", "label": "Retries", "type": "number", "default": 3},
+    ],
+)
+async def email_notify(result: cl.ScheduledTaskResult, inputs: dict):
+    # inputs contains the values filled in for this task (schema defaults applied)
+    ...
+```
+
+Field types are `text`, `email`, `number`, `boolean`, and `select` (with
+`options`). Values are validated when the schedule is created or updated;
+single-argument hooks (`async def notify(result)`) keep working unchanged.
+Do not store secrets in hook inputs — values are persisted with the task and
+visible to the task owner in the UI/API. Use environment variables for
+credentials.
+
 ## Lease supervision
 
 The worker renews its scheduled-task lease while callbacks run and revalidates
