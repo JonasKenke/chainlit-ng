@@ -414,32 +414,32 @@ export function PromptGalleryButton({ disabled = false, onSelect }: Props) {
                                       <ChevronDown className="h-2.5 w-2.5" />
                                     </button>
                                   ) : null}
+                                  {updatesByPrompt.get(prompt.id) ? (
+                                    <button
+                                      type="button"
+                                      data-testid={`prompt-update-chip-${prompt.id}`}
+                                      className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/20"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const update = updatesByPrompt.get(
+                                          prompt.id
+                                        );
+                                        setDiffTarget({
+                                          prompt,
+                                          versionId:
+                                            update?.latestVersionId ?? null
+                                        });
+                                        setOpen(false);
+                                      }}
+                                    >
+                                      {t('chat.promptGallery.updateAvailable', {
+                                        version: updatesByPrompt.get(prompt.id)
+                                          ?.latestVersion
+                                      })}
+                                    </button>
+                                  ) : null}
                                 </div>
-                                {updatesByPrompt.get(prompt.id) ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`prompt-update-chip-${prompt.id}`}
-                                    className="self-start rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/20"
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      const update = updatesByPrompt.get(
-                                        prompt.id
-                                      );
-                                      setDiffTarget({
-                                        prompt,
-                                        versionId:
-                                          update?.latestVersionId ?? null
-                                      });
-                                      setOpen(false);
-                                    }}
-                                  >
-                                    {t('chat.promptGallery.updateAvailable', {
-                                      version: updatesByPrompt.get(prompt.id)
-                                        ?.latestVersion
-                                    })}
-                                  </button>
-                                ) : null}
                                 <span className="line-clamp-2 text-xs text-muted-foreground whitespace-pre-wrap">
                                   {prompt.content}
                                 </span>
