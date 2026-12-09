@@ -4,47 +4,6 @@ All notable changes to Chainlit will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
-
-### Security
-
-- Adopt the upstream 3.1.0 security fixes: spontaneous uploads are now
-  rejected when the `[features.spontaneous_file_upload]` section is missing,
-  chat-profile `config_overrides` are enforced by the backend (uploads, MCP,
-  audio), a raising `@cl.set_chat_profiles` callback refuses the connection
-  instead of falling back to the global config, persisted storage objects
-  get a safe Content-Type/Content-Disposition (active document types are
-  stored as `application/octet-stream`; SVG is downgraded for storage
-  clients that do not declare `content_disposition`), path-scoped MCP
-  allowlist entries require the raw wire path to stay in the granted subtree
-  and reject dot-plus/unsafe decoded segments, and the asyncpg floor is
-  raised to 0.32.0. These mirror upstream breaking changes in 3.1.0.
-
-### Added
-
-- Restore older versions of owned prompts and skills from their version
-  history: restoring appends a new version with the older content, so the
-  history stays intact and the newer content can be restored again later.
-  Pinned copies keep their sync/downgrade flow unchanged.
-
-### Changed
-
-- Foreign threads now answer `404 Thread not found` (read, rename, delete,
-  element fetch) instead of `401`, consistent with prompts and skills;
-  `401` remains reserved for unauthenticated callers.
-- Version picker menu items align with other dropdown menus (row height,
-  padding, trailing check), and versions whose content matches the current
-  version are badged "Same content" instead of being presented as current.
-
-### Fixed
-
-- The thread-name tooltip in the sidebar now only appears when the label is
-  actually truncated, and no longer lingers over the thread options menu.
-- Refactor: extract origin/CSRF guards, upload validation, and static-file
-  resolution from `server.py` into `origin_guard.py`, `uploads.py`, and
-  `static_files.py` (behavior unchanged, names re-exported from
-  `chainlit.server`).
-
 ## [3.0.0] - 2026-11-15
 
 ### Changed
@@ -62,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   those locations without carrying the old host forward.
 - Preserve the requested page through login (including OAuth) so a gated share
   link returns to the shared prompt or skill after sign-in.
+
+- Foreign threads now answer `404 Thread not found` (read, rename, delete,
+  element fetch) instead of `401`, consistent with prompts and skills;
+  `401` remains reserved for unauthenticated callers.
+- Version picker menu items align with other dropdown menus (row height,
+  padding, trailing check), and versions whose content matches the current
+  version are badged "Same content" instead of being presented as current.
 
 ### Security
 
@@ -145,6 +111,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Require a valid session to read shared prompts, skills, and threads when
   login is enabled. No-auth deployments keep share links as anonymous
   capability URLs.
+
+- Adopt the upstream 3.1.0 security fixes: spontaneous uploads are now
+  rejected when the `[features.spontaneous_file_upload]` section is missing,
+  chat-profile `config_overrides` are enforced by the backend (uploads, MCP,
+  audio), a raising `@cl.set_chat_profiles` callback refuses the connection
+  instead of falling back to the global config, persisted storage objects
+  get a safe Content-Type/Content-Disposition (active document types are
+  stored as `application/octet-stream`; SVG is downgraded for storage
+  clients that do not declare `content_disposition`), path-scoped MCP
+  allowlist entries require the raw wire path to stay in the granted subtree
+  and reject dot-plus/unsafe decoded segments, and the asyncpg floor is
+  raised to 0.32.0. These mirror upstream breaking changes in 3.1.0.
+
+### Added
+
+- Restore older versions of owned prompts and skills from their version
+  history: restoring appends a new version with the older content, so the
+  history stays intact and the newer content can be restored again later.
+  Pinned copies keep their sync/downgrade flow unchanged.
+
+### Fixed
+
+- The thread-name tooltip in the sidebar now only appears when the label is
+  actually truncated, and no longer lingers over the thread options menu.
+- Refactor: extract origin/CSRF guards, upload validation, and static-file
+  resolution from `server.py` into `origin_guard.py`, `uploads.py`, and
+  `static_files.py` (behavior unchanged, names re-exported from
+  `chainlit.server`).
 
 ### Inherited from 2.12
 
