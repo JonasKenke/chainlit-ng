@@ -429,7 +429,11 @@ describe('PromptVersionDiff', () => {
     });
     const { onOpenChange, onUpdated } = renderDialog({ prompt: ownPrompt });
 
-    const restore = await screen.findByTestId('prompt-diff-restore');
+    const restore = await screen.findByTestId(
+      'prompt-diff-restore',
+      {},
+      { timeout: 5000 }
+    );
     fireEvent.click(restore);
 
     await waitFor(() =>

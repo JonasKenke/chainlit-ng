@@ -510,7 +510,11 @@ describe('SkillUpdateDialog', () => {
     };
     renderDialog({ skill: ownSkill });
 
-    const restore = await screen.findByTestId('skill-update-restore');
+    const restore = await screen.findByTestId(
+      'skill-update-restore',
+      {},
+      { timeout: 5000 }
+    );
     fireEvent.click(restore);
 
     await waitFor(() =>

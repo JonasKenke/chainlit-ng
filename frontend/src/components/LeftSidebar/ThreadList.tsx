@@ -96,6 +96,7 @@ export function ThreadList({
   // sessionId not needed here
 
   // Share thread state
+  const [tooltipThreadId, setTooltipThreadId] = useState<string | null>(null);
   const [threadIdToShare, setThreadIdToShare] = useState<string | undefined>();
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
   // Share dialog state is centralized in ShareDialog; we only track which thread to share
@@ -456,11 +457,38 @@ export function ThreadList({
                       <SidebarMenuItem
                         key={thread.id}
                         id={`thread-${thread.id}`}
+                        className="group/thread"
                       >
-                        <Tooltip>
+                        <Tooltip
+                          open={tooltipThreadId === thread.id}
+                          onOpenChange={(open) => {
+                            if (!open) {
+                              setTooltipThreadId((current) =>
+                                current === thread.id ? null : current
+                              );
+                            }
+                          }}
+                        >
                           <TooltipTrigger asChild>
                             <Link
                               to={isResumed ? '' : `/thread/${thread.id}`}
+                              onMouseEnter={(event) => {
+                                const label =
+                                  event.currentTarget.querySelector<HTMLElement>(
+                                    '[data-thread-label]'
+                                  );
+                                if (
+                                  label &&
+                                  label.scrollWidth > label.clientWidth
+                                ) {
+                                  setTooltipThreadId(thread.id);
+                                }
+                              }}
+                              onMouseLeave={() =>
+                                setTooltipThreadId((current) =>
+                                  current === thread.id ? null : current
+                                )
+                              }
                               onClick={(event) => {
                                 if (isSelected || !hasPendingInteraction) {
                                   return;
@@ -471,7 +499,7 @@ export function ThreadList({
                             >
                               <SidebarMenuButton
                                 isActive={isSelected}
-                                className="relative h-9 group/thread"
+                                className="relative h-9"
                               >
                                 <span className="flex min-w-0 items-center gap-2">
                                   {thread.metadata?.is_shared ? (
@@ -480,7 +508,7 @@ export function ThreadList({
                                       aria-hidden="true"
                                     />
                                   ) : null}
-                                  <span className="truncate">
+                                  <span className="truncate" data-thread-label>
                                     {thread.name || (
                                       <Translator path="threadHistory.thread.untitled" />
                                     )}
@@ -491,25 +519,6 @@ export function ThreadList({
                                     'absolute w-10 bottom-0 top-0 right-0 bg-gradient-to-l from-[hsl(var(--sidebar-background))] to-transparent'
                                   )}
                                 />
-                                <ThreadOptions
-                                  onDelete={() =>
-                                    setThreadIdToDelete(thread.id)
-                                  }
-                                  onRename={() => {
-                                    setThreadIdToRename(thread.id);
-                                    setThreadNewName(thread.name);
-                                  }}
-                                  onShare={
-                                    dataPersistence && threadSharingReady
-                                      ? () => handleShareThread(thread.id)
-                                      : undefined
-                                  }
-                                  className={cn(
-                                    'absolute z-20 bottom-0 top-0 right-0 bg-sidebar-accent hover:bg-sidebar-accent hover:text-primary flex opacity-0 group-hover/thread:opacity-100',
-                                    isSelected &&
-                                      'bg-sidebar-accent opacity-100'
-                                  )}
-                                />
                               </SidebarMenuButton>
                             </Link>
                           </TooltipTrigger>
@@ -517,6 +526,22 @@ export function ThreadList({
                             <p>{thread.name}</p>
                           </TooltipContent>
                         </Tooltip>
+                        <ThreadOptions
+                          onDelete={() => setThreadIdToDelete(thread.id)}
+                          onRename={() => {
+                            setThreadIdToRename(thread.id);
+                            setThreadNewName(thread.name);
+                          }}
+                          onShare={
+                            dataPersistence && threadSharingReady
+                              ? () => handleShareThread(thread.id)
+                              : undefined
+                          }
+                          className={cn(
+                            'absolute z-20 bottom-0 top-0 right-0 bg-sidebar-accent hover:bg-sidebar-accent hover:text-primary flex opacity-0 group-hover/thread:opacity-100',
+                            isSelected && 'bg-sidebar-accent opacity-100'
+                          )}
+                        />
                       </SidebarMenuItem>
                     );
                   })}

@@ -545,6 +545,28 @@ async def test_action_rejects_recycled_generation_and_allows_same_generation(
 
 
 @pytest.mark.asyncio
+async def test_foreign_thread_access_is_404_not_401(api, feature_config, monkeypatch):
+    use_layer(monkeypatch, FeatureLayer())
+    _, client = api
+
+    with acting_as(api[0], READER):
+        got = await client.get(f"/project/thread/{THREAD_ID}")
+        renamed = await client.put(
+            "/project/thread",
+            json={"threadId": THREAD_ID, "name": "pwned"},
+        )
+        deleted = await client.request(
+            "DELETE", "/project/thread", json={"threadId": THREAD_ID}
+        )
+        element = await client.get(f"/project/thread/{THREAD_ID}/element/some-element")
+
+    assert got.status_code == 404
+    assert renamed.status_code == 404
+    assert deleted.status_code == 404
+    assert element.status_code == 404
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("path", "body"),
     [

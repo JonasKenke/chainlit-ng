@@ -2374,7 +2374,7 @@ async def get_thread(
     if access in (ThreadAccess.MISSING, ThreadAccess.OWNERLESS):
         raise HTTPException(status_code=404, detail="Thread not found")
     if access != ThreadAccess.OWNER:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        raise HTTPException(status_code=404, detail="Thread not found")
 
     try:
         res = await data_layer.get_thread(thread_id)
@@ -4312,7 +4312,7 @@ async def get_thread_element(
     if access in (ThreadAccess.MISSING, ThreadAccess.OWNERLESS):
         raise HTTPException(status_code=404, detail="Thread not found")
     if access not in (ThreadAccess.OWNER, ThreadAccess.SHARED):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        raise HTTPException(status_code=404, detail="Thread not found")
 
     res = await data_layer.get_element(thread_id, element_id)
     if res is None:

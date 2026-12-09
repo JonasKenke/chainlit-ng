@@ -7,7 +7,13 @@ import {
   type ThreadHistory,
   getChainlitStore
 } from '@chainlit-ng/react-client';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -406,5 +412,35 @@ describe('ThreadList pending interaction navigation', () => {
       screen.queryByText('Pending approval or question')
     ).not.toBeInTheDocument();
     expect(path()).toBe('/thread/other-thread');
+  });
+  it('shows the name tooltip only when the thread label is truncated', async () => {
+    setup({ threads: [thread, otherThread] });
+
+    const labels = document.querySelectorAll('[data-thread-label]');
+    expect(labels).toHaveLength(2);
+    Object.defineProperty(labels[0], 'scrollWidth', {
+      value: 200,
+      configurable: true
+    });
+    Object.defineProperty(labels[0], 'clientWidth', {
+      value: 50,
+      configurable: true
+    });
+
+    const truncatedLink = screen.getByRole('link', {
+      name: 'Saved conversation'
+    });
+    fireEvent.mouseEnter(truncatedLink);
+    expect(await screen.findAllByText('Saved conversation')).toHaveLength(2);
+
+    fireEvent.mouseLeave(truncatedLink);
+    await waitFor(() =>
+      expect(screen.getAllByText('Saved conversation')).toHaveLength(1)
+    );
+
+    fireEvent.mouseEnter(
+      screen.getByRole('link', { name: 'Other conversation' })
+    );
+    expect(screen.getAllByText('Other conversation')).toHaveLength(1);
   });
 });

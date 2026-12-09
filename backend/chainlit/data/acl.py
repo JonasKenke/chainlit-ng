@@ -178,7 +178,11 @@ async def authorize_thread_read(
 
 
 async def is_thread_author(username: str, thread_id: str):
-    """Owner check for write routes: 404 for no row, 401 for another user."""
+    """Owner check for write routes: 404 for no row or another user.
+
+    Foreign threads answer 404 (existence hiding), consistent with the
+    prompt/skill routes; a caller with no persisted user still gets 401.
+    """
     data_layer = get_data_layer()
     if not data_layer:
         raise HTTPException(status_code=400, detail="Data layer not initialized")
@@ -193,7 +197,7 @@ async def is_thread_author(username: str, thread_id: str):
         if not thread_author:
             raise HTTPException(status_code=404, detail="Thread not found")
         if thread_author != username:
-            raise HTTPException(status_code=401, detail="Unauthorized")
+            raise HTTPException(status_code=404, detail="Thread not found")
         return True
 
     try:
@@ -213,11 +217,11 @@ async def is_thread_author(username: str, thread_id: str):
         if user is None or getattr(user, "id", None) is None:
             raise HTTPException(status_code=401, detail="Unauthorized")
         if not _is_thread_owner(owner, user):
-            raise HTTPException(status_code=401, detail="Unauthorized")
+            raise HTTPException(status_code=404, detail="Thread not found")
         return True
 
     if owner.identifier != username:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        raise HTTPException(status_code=404, detail="Thread not found")
     return True
 
 
