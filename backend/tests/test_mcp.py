@@ -471,8 +471,18 @@ def test_validate_mcp_url_rejects_wildcards_outside_host_and_path():
         ("https://allowed.com/api/x;%2e%2e", ["https://allowed.com/api"], True),
         ("https://allowed.com/api/x;%00", ["https://allowed.com/api"], True),
         ("https://allowed.com/api/x;..", ["https://allowed.com/api"], True),
-        # A legitimate percent-encoded path segment must still pass.
-        ("https://allowed.com/api/name%20x", ["https://allowed.com/api"], False),
+        # Percent-encoded space decodes outside the safe character set for
+        # path-scoped grants (CVE-2026-120492 hardening).
+        ("https://allowed.com/api/name%20x", ["https://allowed.com/api"], True),
+        # Origin-only grants keep accepting encoded spaces (scoped check
+        # only applies to path-scoped entries).
+        ("https://allowed.com/api/name%20x", ["https://allowed.com"], False),
+        # Dot-plus segments fold to dot segments at some origins.
+        ("https://allowed.com/api/..+/admin", ["https://allowed.com/api"], True),
+        ("https://allowed.com/api/.+/admin", ["https://allowed.com/api"], True),
+        # Percent-encoding the granted prefix itself: decoded matches, the
+        # raw wire path does not.
+        ("https://allowed.com/%61pi/admin", ["https://allowed.com/api"], True),
         # Parser differentials: the host that reaches the wire must be the
         # allowed host, not a userinfo, backslash or trailing-dot lookalike.
         (

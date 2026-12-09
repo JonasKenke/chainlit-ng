@@ -6307,11 +6307,18 @@ async def upload_file(
             detail="Parent message not found",
         )
 
-    spontaneous = config.features.spontaneous_file_upload
+    get_config = getattr(session, "get_config", None)
+    spontaneous = (
+        get_config().features.spontaneous_file_upload
+        if callable(get_config)
+        else config.features.spontaneous_file_upload
+    )
+    if not spec and spontaneous is None:
+        raise HTTPException(status_code=400, detail="File upload is not enabled")
     if not spec and spontaneous is not None and not spontaneous.enabled:
         raise HTTPException(status_code=400, detail="File upload is not enabled")
 
-    max_files = get_max_upload_files(spec)
+    max_files = get_max_upload_files(spec, spontaneous)
     # Consecutive ask prompts can share a parent step (for example two
     # on_chat_start prompts). Budget each prompt by its own step id so the
     # second prompt does not inherit the first prompt's used slots.
@@ -6323,7 +6330,7 @@ async def upload_file(
             detail="File upload limit reached",
         )
 
-    max_bytes = get_max_upload_size_bytes(spec)
+    max_bytes = get_max_upload_size_bytes(spec, spontaneous)
     body_limit = (
         max_bytes + _MULTIPART_OVERHEAD_BYTES if max_bytes is not None else None
     )
@@ -6373,7 +6380,7 @@ async def upload_file(
             )
 
         try:
-            validate_file_upload(file, spec=spec)
+            validate_file_upload(file, spec=spec, spontaneous=spontaneous)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -6417,23 +6424,33 @@ _DEFAULT_MAX_UPLOAD_FILES = 20
 _DEFAULT_MAX_UPLOAD_SIZE_MB = 500
 
 
-def get_max_upload_files(spec: Optional[AskFileSpec]) -> Optional[int]:
+def _effective_spontaneous(spontaneous):
+    return (
+        config.features.spontaneous_file_upload if spontaneous is None else spontaneous
+    )
+
+
+def get_max_upload_files(
+    spec: Optional[AskFileSpec], spontaneous=None
+) -> Optional[int]:
     """Return the upload limit for an ask, or for spontaneous uploads."""
     if spec is not None:
         return spec.max_files
 
-    spontaneous = config.features.spontaneous_file_upload
+    spontaneous = _effective_spontaneous(spontaneous)
     if spontaneous is None:
         return _DEFAULT_MAX_UPLOAD_FILES
     return spontaneous.max_files
 
 
-def get_max_upload_size_bytes(spec: Optional[AskFileSpec]) -> Optional[int]:
+def get_max_upload_size_bytes(
+    spec: Optional[AskFileSpec], spontaneous=None
+) -> Optional[int]:
     """Return the configured byte cap, the safety default, or None."""
     if spec is not None:
         max_size_mb = spec.max_size_mb
     else:
-        spontaneous = config.features.spontaneous_file_upload
+        spontaneous = _effective_spontaneous(spontaneous)
         max_size_mb = (
             _DEFAULT_MAX_UPLOAD_SIZE_MB
             if spontaneous is None
@@ -6444,7 +6461,11 @@ def get_max_upload_size_bytes(spec: Optional[AskFileSpec]) -> Optional[int]:
     return int(max_size_mb * 1024 * 1024)
 
 
-def validate_file_upload(file: StarletteUploadFile, spec: Optional[AskFileSpec] = None):
+def validate_file_upload(
+    file: StarletteUploadFile,
+    spec: Optional[AskFileSpec] = None,
+    spontaneous=None,
+):
     """Validate the file upload as configured in config.features.spontaneous_file_upload or by AskFileSpec
     for a specific message.
 
@@ -6454,15 +6475,17 @@ def validate_file_upload(file: StarletteUploadFile, spec: Optional[AskFileSpec] 
     Raises:
         ValueError: If the file is not allowed.
     """
-    spontaneous = config.features.spontaneous_file_upload
+    spontaneous = _effective_spontaneous(spontaneous)
     if not spec and spontaneous is not None and not spontaneous.enabled:
         raise ValueError("File upload is not enabled")
 
-    validate_file_mime_type(file, spec)
-    validate_file_size(file, spec)
+    validate_file_mime_type(file, spec, spontaneous)
+    validate_file_size(file, spec, spontaneous)
 
 
-def validate_file_mime_type(file: StarletteUploadFile, spec: Optional[AskFileSpec]):
+def validate_file_mime_type(
+    file: StarletteUploadFile, spec: Optional[AskFileSpec], spontaneous=None
+):
     """Validate the file mime type as configured in config.features.spontaneous_file_upload.
     Args:
         file (UploadFile): The file to validate.
@@ -6470,14 +6493,12 @@ def validate_file_mime_type(file: StarletteUploadFile, spec: Optional[AskFileSpe
         ValueError: If the file type is not allowed.
     """
 
-    if not spec and (
-        config.features.spontaneous_file_upload is None
-        or config.features.spontaneous_file_upload.accept is None
-    ):
+    spontaneous = _effective_spontaneous(spontaneous)
+    if not spec and (spontaneous is None or spontaneous.accept is None):
         "Accept is not configured, allowing all file types"
         return
 
-    accept = config.features.spontaneous_file_upload.accept if not spec else spec.accept
+    accept = spontaneous.accept if not spec else spec.accept
 
     assert isinstance(accept, List) or isinstance(accept, dict), (
         "Invalid configuration for spontaneous_file_upload, accept must be a list or a dict"
@@ -6500,7 +6521,9 @@ def validate_file_mime_type(file: StarletteUploadFile, spec: Optional[AskFileSpe
     raise ValueError("File type not allowed")
 
 
-def validate_file_size(file: StarletteUploadFile, spec: Optional[AskFileSpec]):
+def validate_file_size(
+    file: StarletteUploadFile, spec: Optional[AskFileSpec], spontaneous=None
+):
     """Validate the file size as configured in config.features.spontaneous_file_upload.
     Args:
         file (UploadFile): The file to validate.
@@ -6512,7 +6535,7 @@ def validate_file_size(file: StarletteUploadFile, spec: Optional[AskFileSpec]):
         if spontaneous is not None and spontaneous.max_size_mb is None:
             return
 
-    max_bytes = get_max_upload_size_bytes(spec)
+    max_bytes = get_max_upload_size_bytes(spec, spontaneous)
     if max_bytes is not None and file.size is not None and file.size > max_bytes:
         raise ValueError("File size too large")
 

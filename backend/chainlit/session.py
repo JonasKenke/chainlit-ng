@@ -3,6 +3,7 @@ import json
 import mimetypes
 import re
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import (
@@ -507,8 +508,9 @@ class WebsocketSession(BaseSession):
         """
         from chainlit.config import config as global_config
 
+        chat_profile = getattr(self, "chat_profile", None)
         # If no chat profile, always fallback to global config
-        if not self.chat_profile:
+        if not chat_profile:
             return global_config
         # If already computed, use self.config
         if hasattr(self, "config") and self.config:
@@ -516,21 +518,42 @@ class WebsocketSession(BaseSession):
         # Try to compute overrides
         cfg = global_config
         if global_config.code.set_chat_profiles:
-            import asyncio
-
             try:
-                profiles = asyncio.get_event_loop().run_until_complete(
-                    global_config.code.set_chat_profiles(self.user, self.language)
-                )
+                # The callback is async but get_config is sync and may run
+                # inside a running loop; resolve it on a fresh thread/loop.
+                outcome: dict = {}
+
+                def _resolve() -> None:
+                    try:
+                        outcome["profiles"] = asyncio.run(
+                            global_config.code.set_chat_profiles(
+                                self.user, self.language
+                            )
+                        )
+                    except BaseException as exc:  # re-raised below
+                        outcome["error"] = exc
+
+                thread = threading.Thread(target=_resolve)
+                thread.start()
+                thread.join()
+                if "error" in outcome:
+                    raise outcome["error"]
+                profiles = outcome["profiles"]
                 current_profile = next(
-                    (p for p in profiles if p.name == self.chat_profile), None
+                    (p for p in profiles if p.name == chat_profile), None
                 )
                 if current_profile and getattr(
                     current_profile, "config_overrides", None
                 ):
                     cfg = global_config.with_overrides(current_profile.config_overrides)
             except Exception:
-                pass
+                # set_chat_profiles raised, or the profile's overrides are
+                # invalid: refuse rather than run without the profile's
+                # restrictions (fail closed, like the socket connect path).
+                logger.exception("Could not resolve the chat profile's config.")
+                raise ConnectionRefusedError(
+                    "invalid chat profile configuration"
+                ) from None
         self.config = cfg
         return cfg
 

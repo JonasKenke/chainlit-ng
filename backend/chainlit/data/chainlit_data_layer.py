@@ -9,7 +9,11 @@ import asyncpg  # type: ignore
 
 from chainlit.data.base import BaseDataLayer
 from chainlit.data.storage_clients.base import BaseStorageClient
-from chainlit.data.utils import delete_storage_objects, queue_until_user_message
+from chainlit.data.utils import (
+    delete_storage_objects,
+    queue_until_user_message,
+    upload_element_file,
+)
 from chainlit.element import ElementDict
 from chainlit.logger import logger
 from chainlit.step import StepDict
@@ -32,7 +36,6 @@ except ImportError:
     GCSStorageClient = None  # type: ignore[assignment,misc]
 
 if TYPE_CHECKING:
-    from chainlit.data.storage_clients.gcs import GCSStorageClient
     from chainlit.element import Element, ElementDict
     from chainlit.step import StepDict
 
@@ -221,23 +224,14 @@ class ChainlitDataLayer(BaseDataLayer):
                 else:
                     path = f"files/{element.id}"
 
-                content_disposition: str | None = element.get_content_disposition(
-                    element.mime
-                )
-                if content_disposition is None and not (
-                    GCSStorageClient is not None
-                    and isinstance(self.storage_client, GCSStorageClient)
-                ):
-                    safe_name = re.sub(
-                        r'[\x00-\x1f\x7f"\\]', "_", str(element.name or "file")
-                    )
-                    content_disposition = f'attachment; filename="{safe_name}"'
-                await self.storage_client.upload_file(
+                await upload_element_file(
+                    self.storage_client,
                     object_key=path,
                     data=content,
-                    mime=element.mime or "application/octet-stream",
-                    overwrite=True,
-                    content_disposition=content_disposition,
+                    mime=element.mime,
+                    filename=element.name,
+                    safe_disposition=element.get_content_disposition(element.mime),
+                    always_passed_disposition=True,
                 )
 
         else:

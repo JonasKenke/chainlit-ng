@@ -96,7 +96,11 @@ async def test_upload_route_rejects_declared_default_size_over_limit_without_lar
     monkeypatch: pytest.MonkeyPatch,
 ):
     session, root = upload_session
-    monkeypatch.setattr(config_module.config.features, "spontaneous_file_upload", None)
+    monkeypatch.setattr(
+        config_module.config.features,
+        "spontaneous_file_upload",
+        SpontaneousFileUploadFeature(enabled=True, max_size_mb=500),
+    )
     request = Mock(headers={"content-length": str(600 * 1024 * 1024)})
 
     with pytest.raises(HTTPException) as exc_info:
@@ -116,7 +120,11 @@ async def test_upload_route_rejects_declared_default_size_over_limit_without_lar
 
 async def test_upload_route_enforces_default_file_count(upload_session, monkeypatch):
     session, root = upload_session
-    monkeypatch.setattr(config_module.config.features, "spontaneous_file_upload", None)
+    monkeypatch.setattr(
+        config_module.config.features,
+        "spontaneous_file_upload",
+        SpontaneousFileUploadFeature(enabled=True, max_files=20),
+    )
     session.uploaded_file_counts[None] = 20
 
     with pytest.raises(HTTPException) as exc_info:
@@ -129,6 +137,26 @@ async def test_upload_route_enforces_default_file_count(upload_session, monkeypa
 
     assert exc_info.value.status_code == 400
     assert "File upload limit reached" in exc_info.value.detail
+    assert session.files == {}
+    assert not list(root.rglob("*.bin"))
+
+
+async def test_upload_route_rejects_spontaneous_upload_without_section(
+    upload_session, monkeypatch
+):
+    session, root = upload_session
+    monkeypatch.setattr(config_module.config.features, "spontaneous_file_upload", None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await server_module.upload_file(
+            request=Mock(),
+            current_user=None,
+            session_id=session.id,
+            ask_parent_id=None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "File upload is not enabled" in exc_info.value.detail
     assert session.files == {}
     assert not list(root.rglob("*.bin"))
 

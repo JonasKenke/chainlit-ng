@@ -202,6 +202,25 @@ def _has_ambiguous_path(raw_path: str) -> bool:
     return False
 
 
+def _has_unsafe_scoped_path(raw_path: str) -> bool:
+    """True if a path-scoped grant's raw path decodes to characters
+    outside the safe set, or has a segment of only dots optionally mixed
+    with '+' (some origins decode '+' to a space and trim it, turning
+    '..+' into '..'). Only applied once a path-scoped entry matched,
+    so origin-only grants keep accepting those paths as before.
+    """
+    try:
+        decoded = unquote(raw_path, errors="strict")
+    except UnicodeDecodeError:
+        return True
+    if not decoded.isascii() or not _PATH_CHARS_RE.fullmatch(decoded):
+        return True
+    return any(
+        segment and "." in segment and all(char in ".+" for char in segment)
+        for segment in decoded.split("/")
+    )
+
+
 def validate_mcp_allowlist_entry(entry: str) -> None:
     """Reject an allowlist entry that cannot be matched safely.
 
@@ -292,6 +311,10 @@ def validate_mcp_url(url: str, allowed_urls: list[str]) -> None:
             "characters."
         )
 
+    raw_path = urlsplit(url).path or "/"
+    decoded_path = parsed.path or "/"
+    rejected_for_scoped_chars = False
+
     for allowed in allowed_urls:
         try:
             validate_mcp_allowlist_entry(allowed)
@@ -304,13 +327,31 @@ def validate_mcp_url(url: str, allowed_urls: list[str]) -> None:
             parsed.scheme == allowed_parsed.scheme
             and _host_matches(parsed.host, allowed_parsed.hostname or "")
             and _effective_port(parsed) == _effective_port(allowed_parsed)
-            and _path_matches(parsed.path or "/", allowed_parsed.path or "/")
+            and _path_matches(decoded_path, allowed_parsed.path or "/")
+            and (
+                # Path-scoped grant: the raw (still percent-encoded) path
+                # must stay in the subtree too — a proxy routes on the wire
+                # path, not the decoded one httpx2 exposes.
+                not allowed_parsed.path.rstrip("/")
+                or _path_matches(raw_path, allowed_parsed.path)
+            )
             and (
                 not allowed_parsed.query
                 or parsed.query.decode("ascii") == allowed_parsed.query
             )
         ):
+            if allowed_parsed.path.rstrip("/") and _has_unsafe_scoped_path(raw_path):
+                rejected_for_scoped_chars = True
+                continue
             return
+
+    if rejected_for_scoped_chars:
+        raise ValueError(
+            f"URL {url!r} is not in the allowed MCP URL list. Its path is "
+            "within an allowed path-scoped entry but contains ';', an "
+            "all-dot segment, or a character other than letters, digits "
+            "and -._~!$&'()*+,=:@/."
+        )
 
     raise ValueError(
         f"URL {url!r} is not in the allowed MCP URL list. "

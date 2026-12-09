@@ -255,7 +255,11 @@ def test_avatar_path_traversal(
 
 
 @pytest.fixture
-def mock_session_get_by_id_patched(mock_session: Mock, monkeypatch: pytest.MonkeyPatch):
+def mock_session_get_by_id_patched(
+    mock_session: Mock,
+    test_config: ChainlitConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
     test_session_id = "test_session_id"
 
     # Mock the WebsocketSession.get_by_id method to return the mock session
@@ -263,6 +267,8 @@ def mock_session_get_by_id_patched(mock_session: Mock, monkeypatch: pytest.Monke
         "chainlit.session.WebsocketSession.get_by_id",
         lambda session_id: mock_session if session_id == test_session_id else None,
     )
+
+    mock_session.get_config.return_value = test_config
 
     return mock_session
 

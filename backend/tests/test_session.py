@@ -7,6 +7,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from chainlit.config import (
+    ChainlitConfigOverrides,
+    FeaturesSettings,
+    SpontaneousFileUploadFeature,
+    config,
+)
 from chainlit.session import (
     BaseSession,
     HTTPSession,
@@ -16,6 +22,7 @@ from chainlit.session import (
     clean_metadata,
     stop_mcp_task,
 )
+from chainlit.types import ChatProfile
 
 
 def make_exception_group(message: str, exceptions: list[BaseException]):
@@ -742,6 +749,48 @@ class TestSessionEdgeCases:
         )
 
         assert session.chat_profile == "gpt-4"
+
+    def test_get_config_raises_when_set_chat_profiles_raises(self, monkeypatch):
+        async def boom(user, language):
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(config.code, "set_chat_profiles", boom)
+        session = WebsocketSession.__new__(WebsocketSession)
+        session.chat_profile = "restricted"
+        session.user = None
+        session.language = "en-US"
+        session.config = None
+
+        with pytest.raises(ConnectionRefusedError):
+            session.get_config()
+
+    def test_get_config_applies_profile_overrides(self, monkeypatch):
+        async def profiles(user, language):
+            return [
+                ChatProfile(
+                    name="restricted",
+                    markdown_description="m",
+                    config_overrides=ChainlitConfigOverrides(
+                        features=FeaturesSettings(
+                            spontaneous_file_upload=SpontaneousFileUploadFeature(
+                                enabled=False
+                            )
+                        )
+                    ),
+                )
+            ]
+
+        monkeypatch.setattr(config.code, "set_chat_profiles", profiles)
+        session = WebsocketSession.__new__(WebsocketSession)
+        session.chat_profile = "restricted"
+        session.user = None
+        session.language = "en-US"
+        session.config = None
+
+        cfg = session.get_config()
+
+        assert cfg.features.spontaneous_file_upload is not None
+        assert cfg.features.spontaneous_file_upload.enabled is False
 
     @pytest.mark.asyncio
     async def test_websocket_session_delete_with_mcp_sessions(self):

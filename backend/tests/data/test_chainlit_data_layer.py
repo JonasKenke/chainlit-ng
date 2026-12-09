@@ -348,6 +348,7 @@ async def test_create_element_uses_inline_disposition_for_browser_rendered_types
         element = element_type(
             name="rendered-element",
             content=b"content",
+            mime="image/png" if element_type is Image else "application/pdf",
             for_id="test-step",
         )
         await data_layer.create_element(element)
@@ -356,7 +357,10 @@ async def test_create_element_uses_inline_disposition_for_browser_rendered_types
     upload_file.assert_awaited_once()
     upload_call = upload_file.await_args
     assert upload_call is not None
-    assert upload_call.kwargs["content_disposition"] == "inline"
+    assert (
+        upload_call.kwargs["content_disposition"]
+        == 'inline; filename="rendered-element"'
+    )
 
 
 @pytest.mark.asyncio
