@@ -50,6 +50,7 @@ export function PromptVersionDiff({
     fetchPromptVersions,
     fetchPromptVersion,
     fetchPromptUpdates,
+    editPrompt,
     syncPrompt,
     detachPrompt
   } = usePromptGallery();
@@ -59,6 +60,10 @@ export function PromptVersionDiff({
   const [diff, setDiff] = useState<{
     rows: IPromptDiffRow[];
     truncated: boolean;
+  } | null>(null);
+  const [targetBody, setTargetBody] = useState<{
+    title: string;
+    content: string;
   } | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('unified');
   const [loadingVersions, setLoadingVersions] = useState(false);
@@ -86,11 +91,13 @@ export function PromptVersionDiff({
     }
     setLoadingDiff(true);
     setDiffError(false);
+    setTargetBody(null);
     try {
       const target = await fetchPromptVersion(versionSourceId, targetId, {
         shared: isPinned
       });
       setDiff(computeTextDiff(prompt?.content ?? '', target.content));
+      setTargetBody({ title: target.title, content: target.content });
     } catch (error) {
       const code = promptErrorCode(error);
       const status = (error as { status?: number })?.status;
@@ -250,6 +257,29 @@ export function PromptVersionDiff({
       } else {
         setActionError(t('chat.promptGallery.diff.updateError'));
       }
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!promptId || !targetBody) return;
+    setSyncing(true);
+    setActionError(null);
+    try {
+      const updated = await editPrompt(promptId, {
+        title: targetBody.title,
+        content: targetBody.content
+      });
+      toast.success(
+        t('chat.promptGallery.diff.restored', {
+          version: targetVersion?.version
+        })
+      );
+      onUpdated?.(updated);
+      onOpenChange(false);
+    } catch {
+      setActionError(t('chat.promptGallery.diff.updateError'));
     } finally {
       setSyncing(false);
     }
@@ -480,6 +510,21 @@ export function PromptVersionDiff({
                         { version: targetVersion.version }
                       )
                     : t('chat.promptGallery.diff.updateFallback')}
+                </Button>
+              </div>
+            ) : null}
+
+            {!isPinned && !targetIsCurrent && targetVersion ? (
+              <div className="flex items-center justify-end">
+                <Button
+                  type="button"
+                  onClick={handleRestore}
+                  disabled={!targetBody || syncing}
+                  data-testid="prompt-diff-restore"
+                >
+                  {t('chat.promptGallery.diff.restore', {
+                    version: targetVersion.version
+                  })}
                 </Button>
               </div>
             ) : null}

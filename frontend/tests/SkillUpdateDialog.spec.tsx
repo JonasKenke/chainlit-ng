@@ -13,6 +13,7 @@ const fetchSkillVersionMock = vi.hoisted(() => vi.fn());
 const fetchSkillUpdatesMock = vi.hoisted(() => vi.fn());
 const updateSkillFromSourceMock = vi.hoisted(() => vi.fn());
 const detachSkillMock = vi.hoisted(() => vi.fn());
+const updateSkillMock = vi.hoisted(() => vi.fn());
 const onUpdatedMock = vi.hoisted(() => vi.fn());
 const onOpenChangeMock = vi.hoisted(() => vi.fn());
 
@@ -41,7 +42,8 @@ vi.mock('@chainlit-ng/react-client', () => ({
     fetchSkillVersion: fetchSkillVersionMock,
     fetchSkillUpdates: fetchSkillUpdatesMock,
     updateSkillFromSource: updateSkillFromSourceMock,
-    detachSkill: detachSkillMock
+    detachSkill: detachSkillMock,
+    updateSkill: updateSkillMock
   })
 }));
 
@@ -120,6 +122,10 @@ describe('SkillUpdateDialog', () => {
           : { ...versions[1], content: '# Skill\nold line' }
     );
     fetchSkillUpdatesMock.mockResolvedValue([]);
+    updateSkillMock.mockResolvedValue({
+      ...skill,
+      content: '# Skill\nnew line'
+    });
     updateSkillFromSourceMock.mockResolvedValue({
       ...skill,
       enabled: false,
@@ -494,5 +500,26 @@ describe('SkillUpdateDialog', () => {
     expect(fetchSkillVersionMock).toHaveBeenCalledWith('source-1', 'sv1', {
       shared: true
     });
+  });
+  it('restores an older version for an owned skill', async () => {
+    const ownSkill: ISkill = {
+      ...skill,
+      sourcePromptId: null,
+      pinnedVersionId: null,
+      pinnedContentHash: null
+    };
+    renderDialog({ skill: ownSkill });
+
+    const restore = await screen.findByTestId('skill-update-restore');
+    fireEvent.click(restore);
+
+    await waitFor(() =>
+      expect(updateSkillMock).toHaveBeenCalledWith('s1', {
+        description: '',
+        content: '# Skill\nnew line'
+      })
+    );
+    expect(onUpdatedMock).toHaveBeenCalled();
+    expect(onOpenChangeMock).toHaveBeenCalledWith(false);
   });
 });

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   fetchPromptUpdates: vi.fn(),
   syncPrompt: vi.fn(),
   detachPrompt: vi.fn(),
+  editPrompt: vi.fn(),
   toast: Object.assign(vi.fn(), {
     success: vi.fn(),
     error: vi.fn()
@@ -29,7 +30,8 @@ vi.mock('@chainlit-ng/react-client', () => ({
     fetchPromptVersion: mocks.fetchPromptVersion,
     fetchPromptUpdates: mocks.fetchPromptUpdates,
     syncPrompt: mocks.syncPrompt,
-    detachPrompt: mocks.detachPrompt
+    detachPrompt: mocks.detachPrompt,
+    editPrompt: mocks.editPrompt
   }),
   promptErrorCode: (error: unknown) => {
     if (!error || typeof error !== 'object' || !('detail' in error)) {
@@ -126,6 +128,7 @@ describe('PromptVersionDiff', () => {
       content: 'hello\nnew line'
     });
     mocks.detachPrompt.mockResolvedValue({ ...prompt, sourcePromptId: null });
+    mocks.editPrompt.mockResolvedValue({ ...prompt, sourcePromptId: null });
   });
 
   it('renders the diff for the selected source version', async () => {
@@ -404,5 +407,31 @@ describe('PromptVersionDiff', () => {
     expect(
       document.querySelector('[data-testid="prompt-diff-row"] script')
     ).toBeNull();
+  });
+  it('restores an older version for an owned prompt', async () => {
+    const ownPrompt = {
+      ...prompt,
+      sourcePromptId: undefined,
+      pinnedVersionId: undefined,
+      pinnedContentHash: undefined
+    };
+    mocks.fetchPromptVersion.mockResolvedValue({
+      id: 'v3',
+      title: 'My copy',
+      content: 'hello\nnew line'
+    });
+    const { onOpenChange, onUpdated } = renderDialog({ prompt: ownPrompt });
+
+    const restore = await screen.findByTestId('prompt-diff-restore');
+    fireEvent.click(restore);
+
+    await waitFor(() =>
+      expect(mocks.editPrompt).toHaveBeenCalledWith('p1', {
+        title: 'My copy',
+        content: 'hello\nnew line'
+      })
+    );
+    expect(onUpdated).toHaveBeenCalled();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

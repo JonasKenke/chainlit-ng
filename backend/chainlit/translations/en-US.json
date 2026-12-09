@@ -282,7 +282,9 @@
         "noVersions": "No other versions are available.",
         "versionUnavailable": "That version is no longer available. Pick another one.",
         "downgrade": "Downgrade to v{{version}}",
-        "downgraded": "Prompt downgraded to v{{version}}"
+        "downgraded": "Prompt downgraded to v{{version}}",
+        "restore": "Restore v{{version}}",
+        "restored": "Restored to v{{version}}"
       },
       "updatesToast_one": "{{count}} saved prompt has a newer shared version",
       "updatesToast_other": "{{count}} saved prompts have a newer shared version"
@@ -483,7 +485,9 @@
         "noVersions": "No other versions are available.",
         "versionUnavailable": "That version is no longer available. Pick another one.",
         "downgrade": "Downgrade to v{{version}}",
-        "downgraded": "Skill downgraded to v{{version}}"
+        "downgraded": "Skill downgraded to v{{version}}",
+        "restore": "Restore v{{version}}",
+        "restored": "Restored to v{{version}}"
       },
       "empty": {
         "title": "No skills yet",

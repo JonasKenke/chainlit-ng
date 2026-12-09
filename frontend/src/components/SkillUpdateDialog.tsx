@@ -61,6 +61,7 @@ export function SkillUpdateDialog({
     fetchSkillVersion,
     fetchSkillUpdates,
     updateSkillFromSource,
+    updateSkill,
     detachSkill
   } = useSkills();
 
@@ -280,6 +281,29 @@ export function SkillUpdateDialog({
       } else {
         setActionError(t('chat.skills.update.error'));
       }
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!skillId || !target) return;
+    setUpdating(true);
+    setActionError(null);
+    try {
+      const updated = await updateSkill(skillId, {
+        description: target.description,
+        content: target.content
+      });
+      toast.success(
+        t('chat.skills.update.restored', {
+          version: targetVersion?.version
+        })
+      );
+      onUpdated?.(updated);
+      onOpenChange(false);
+    } catch {
+      setActionError(t('chat.skills.update.error'));
     } finally {
       setUpdating(false);
     }
@@ -518,6 +542,21 @@ export function SkillUpdateDialog({
                         { version: targetVersion.version }
                       )
                     : t('chat.skills.update.updateFallback')}
+                </Button>
+              </div>
+            ) : null}
+
+            {!isPinned && !alreadyCurrent && targetVersion ? (
+              <div className="flex items-center justify-end">
+                <Button
+                  type="button"
+                  onClick={handleRestore}
+                  disabled={!target || updating}
+                  data-testid="skill-update-restore"
+                >
+                  {t('chat.skills.update.restore', {
+                    version: targetVersion.version
+                  })}
                 </Button>
               </div>
             ) : null}
