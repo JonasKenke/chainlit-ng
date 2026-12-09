@@ -14,6 +14,7 @@ export interface VersionOption {
   id: string;
   version: number;
   createdAt?: string;
+  contentHash?: string;
 }
 
 interface Props {
@@ -44,6 +45,7 @@ export function VersionPicker({
 }: Props) {
   const { t } = useTranslation();
   const selected = options.find((option) => option.id === value) ?? options[0];
+  const currentOption = options.find((option) => option.id === currentId);
 
   return (
     <DropdownMenu>
@@ -80,6 +82,12 @@ export function VersionPicker({
                 {option.id === currentId ? (
                   <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
                     {t('common.current')}
+                  </span>
+                ) : option.id !== currentId &&
+                  currentOption?.contentHash &&
+                  option.contentHash === currentOption.contentHash ? (
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {t('common.sameContent')}
                   </span>
                 ) : option.id === latestId ? (
                   <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">

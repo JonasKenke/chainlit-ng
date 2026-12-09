@@ -434,4 +434,55 @@ describe('PromptVersionDiff', () => {
     expect(onUpdated).toHaveBeenCalled();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+  it('distinguishes same-content versions from the current version', async () => {
+    mocks.fetchPromptVersions.mockResolvedValue([
+      {
+        id: 'v2',
+        promptId: 'p1',
+        kind: 'prompt',
+        version: 2,
+        title: 'My copy',
+        description: '',
+        contentHash: 'sha256:local',
+        createdAt: '2024-02-01T00:00:00Z'
+      },
+      {
+        id: 'v1',
+        promptId: 'p1',
+        kind: 'prompt',
+        version: 1,
+        title: 'My copy',
+        description: '',
+        contentHash: 'sha256:local',
+        createdAt: '2024-01-01T00:00:00Z'
+      }
+    ]);
+    mocks.fetchPromptVersion.mockResolvedValue({
+      id: 'v2',
+      title: 'My copy',
+      content: 'hello\nold line'
+    });
+    renderDialog({
+      prompt: {
+        ...prompt,
+        sourcePromptId: undefined,
+        pinnedVersionId: undefined,
+        pinnedContentHash: undefined
+      }
+    });
+
+    expect(
+      await screen.findByTestId('prompt-diff-current-version')
+    ).toHaveTextContent('chat.promptGallery.diff.currentVersion');
+
+    fireEvent.pointerDown(screen.getByTestId('prompt-diff-version'));
+    const optionV1 = await screen.findByTestId('prompt-diff-version-option-v1');
+    expect(optionV1).toHaveTextContent('common.sameContent');
+    fireEvent.click(optionV1);
+
+    expect(
+      await screen.findByTestId('prompt-diff-current-version')
+    ).toHaveTextContent('chat.promptGallery.diff.sameContent');
+    expect(screen.queryByTestId('prompt-diff-restore')).not.toBeInTheDocument();
+  });
 });

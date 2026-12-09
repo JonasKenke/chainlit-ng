@@ -522,4 +522,50 @@ describe('SkillUpdateDialog', () => {
     expect(onUpdatedMock).toHaveBeenCalled();
     expect(onOpenChangeMock).toHaveBeenCalledWith(false);
   });
+  it('distinguishes same-content versions from the current version', async () => {
+    fetchSkillVersionsMock.mockResolvedValue([
+      {
+        id: 'sv2',
+        promptId: 'source-1',
+        kind: 'skill',
+        version: 2,
+        title: 'linked-skill',
+        description: '',
+        contentHash: 'sha256:old',
+        createdAt: '2026-02-01T00:00:00Z'
+      },
+      {
+        id: 'sv1',
+        promptId: 'source-1',
+        kind: 'skill',
+        version: 1,
+        title: 'linked-skill',
+        description: '',
+        contentHash: 'sha256:old',
+        createdAt: '2026-01-01T00:00:00Z'
+      }
+    ]);
+    fetchSkillVersionMock.mockResolvedValue({
+      ...versions[1],
+      content: '# Skill\nold line'
+    });
+    renderDialog();
+
+    expect(
+      await screen.findByTestId('skill-update-already-current')
+    ).toHaveTextContent('chat.skills.update.currentVersion');
+
+    fireEvent.pointerDown(screen.getByTestId('skill-update-version'));
+    const optionSv1 = await screen.findByTestId(
+      'skill-update-version-option-sv1'
+    );
+    expect(optionSv1).toHaveTextContent('common.sameContent');
+    fireEvent.click(optionSv1);
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('skill-update-already-current')
+      ).toHaveTextContent('chat.skills.update.sameContent')
+    );
+  });
 });

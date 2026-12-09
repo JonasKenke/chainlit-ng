@@ -18,7 +18,8 @@
         "serverConnection": "Could not reach the server"
       }
     },
-    "current": "Current"
+    "current": "Current",
+    "sameContent": "Same content"
   },
   "auth": {
     "login": {
@@ -279,6 +280,7 @@
         "updateError": "Could not update this prompt",
         "loadError": "Could not load the version comparison.",
         "currentVersion": "This is your current version.",
+        "sameContent": "This version has the same content as your current version.",
         "noVersions": "No other versions are available.",
         "versionUnavailable": "That version is no longer available. Pick another one.",
         "downgrade": "Downgrade to v{{version}}",
@@ -482,6 +484,7 @@
         "historyTitle": "Version history",
         "historyDescription": "Choose a version to see what changed.",
         "currentVersion": "This is your current version.",
+        "sameContent": "This version has the same content as your current version.",
         "noVersions": "No other versions are available.",
         "versionUnavailable": "That version is no longer available. Pick another one.",
         "downgrade": "Downgrade to v{{version}}",

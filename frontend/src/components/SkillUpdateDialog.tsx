@@ -482,7 +482,11 @@ export function SkillUpdateDialog({
                 className="text-xs text-muted-foreground"
                 data-testid="skill-update-already-current"
               >
-                {t('chat.skills.update.currentVersion')}
+                {t(
+                  targetId && currentId && targetId !== currentId
+                    ? 'chat.skills.update.sameContent'
+                    : 'chat.skills.update.currentVersion'
+                )}
               </p>
             ) : null}
 

@@ -401,8 +401,15 @@ export function PromptVersionDiff({
             </div>
 
             {targetIsCurrent ? (
-              <p className="text-sm text-muted-foreground">
-                {t('chat.promptGallery.diff.currentVersion')}
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="prompt-diff-current-version"
+              >
+                {t(
+                  targetId && currentVersion && targetId !== currentVersion.id
+                    ? 'chat.promptGallery.diff.sameContent'
+                    : 'chat.promptGallery.diff.currentVersion'
+                )}
               </p>
             ) : null}
 
