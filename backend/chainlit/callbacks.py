@@ -19,6 +19,7 @@ from chainlit.session import WebsocketSession
 from chainlit.step import Step, step
 from chainlit.types import (
     ChatProfile,
+    ScheduledTaskResult,
     Starter,
     StarterCategory,
     ThreadDict,
@@ -83,6 +84,15 @@ def _validate_hook_inputs_schema(
     return normalized
 
 
+# A hook receives the run result, plus the task's input values when it
+# declares an input schema (or values are stored for it). The return value
+# is ignored by the worker, hence Any (same convention as wrap_user_function).
+AfterScheduledTaskFunc = Union[
+    Callable[[ScheduledTaskResult], Any],
+    Callable[[ScheduledTaskResult, Dict[str, Any]], Any],
+]
+
+
 def after_scheduled_task(
     name: str,
     default: bool = True,
@@ -101,7 +111,7 @@ def after_scheduled_task(
     key = name.strip()
     schema = _validate_hook_inputs_schema(inputs)
 
-    def register(func: Callable[..., Any]) -> Callable:
+    def register(func: AfterScheduledTaskFunc) -> AfterScheduledTaskFunc:
         if key in config.code.scheduled_task_after_hooks:
             raise ValueError(f"scheduled task hook already registered: {key}")
         config.code.scheduled_task_after_hooks[key] = {

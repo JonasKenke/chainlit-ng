@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from chainlit.chat_context import chat_context, chat_contexts
 from chainlit.context import init_http_context
@@ -21,7 +21,9 @@ from chainlit.user_session import user_sessions
 from chainlit.utils import utc_now
 
 
-def _resolve_hook_inputs(hook: dict, stored: Any) -> dict:
+def _resolve_hook_inputs(
+    hook: Dict[str, Any], stored: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
     """Merge schema defaults with the task's stored values for one hook."""
     resolved: dict = {}
     for field in hook.get("inputs") or []:

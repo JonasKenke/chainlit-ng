@@ -5,7 +5,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, cast
+from typing import Any, Dict, List, Optional, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -271,7 +271,9 @@ def _validate_hook_input_value(
         )
 
 
-def _merge_after_hook_inputs(existing: Any, new: Any) -> Dict[str, Any]:
+def _merge_after_hook_inputs(
+    existing: Optional[Dict[str, Any]], new: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
     """Merge stored per-hook inputs with newly provided values (per hook)."""
     merged: Dict[str, Any] = {}
     for source in (existing or {}, new or {}):
@@ -285,7 +287,7 @@ def _merge_after_hook_inputs(existing: Any, new: Any) -> Dict[str, Any]:
     return merged
 
 
-def _validate_after_hook_inputs(hooks: Any, inputs: Any) -> None:
+def _validate_after_hook_inputs(hooks: Optional[List[str]], inputs: Any) -> None:
     """Validate per-hook input values against the registered input schemas."""
     available = _cfg().code.scheduled_task_after_hooks
     selected = set(hooks or [])
@@ -337,8 +339,8 @@ def _validate_after_hook_inputs(hooks: Any, inputs: Any) -> None:
 async def _validate_scheduled_payload(
     payload: CreateScheduledTaskRequest | UpdateScheduledTaskRequest,
     current_user: GenericUser,
-    existing_hooks: Any = None,
-    existing_inputs: Any = None,
+    existing_hooks: Optional[List[str]] = None,
+    existing_inputs: Optional[Dict[str, Any]] = None,
 ) -> None:
     if payload.prompt is not None:
         try:
