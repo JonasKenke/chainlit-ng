@@ -194,6 +194,23 @@ class TestJwtSecretConfiguration:
 
         assert ensure_jwt_secret() is None
 
+    def test_short_secret_fails_closed_when_login_is_required(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("CHAINLIT_AUTH_SECRET", "too-short")
+        monkeypatch.setattr(auth_module, "require_login", Mock(return_value=True))
+
+        with pytest.raises(ValueError, match="JWT secret"):
+            ensure_jwt_secret()
+
+    def test_short_secret_is_tolerated_without_login(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("CHAINLIT_AUTH_SECRET", "too-short")
+        monkeypatch.setattr(auth_module, "require_login", Mock(return_value=False))
+
+        assert ensure_jwt_secret() is None
+
 
 class TestJwtExpiryRequirement:
     def test_rejects_a_signed_token_without_exp(self):

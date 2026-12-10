@@ -161,6 +161,25 @@ def test_set_session_cookie_rejects_a_downgraded_configured_origin(
     assert response.status_code == 403
 
 
+def test_set_session_cookie_is_secure_behind_https_proxy(client, proxy_env):
+    response = client.post(
+        "/set-session-cookie",
+        headers={"Origin": PUBLIC_ORIGIN, "Host": INTERNAL_HOST},
+        json={"session_id": "valid-session"},
+    )
+    assert response.status_code == 200
+    assert "Secure" in response.headers["set-cookie"]
+
+
+def test_set_session_cookie_is_not_secure_on_plain_http(client, monkeypatch):
+    monkeypatch.delenv("CHAINLIT_URL", raising=False)
+    response = client.post("/set-session-cookie", json={"session_id": "valid-session"})
+    assert response.status_code == 200
+    set_cookie = response.headers["set-cookie"]
+    assert "Secure" not in set_cookie
+    assert "SameSite=lax" in set_cookie
+
+
 def test_socket_guard_uses_chainlit_url_when_present(monkeypatch):
     monkeypatch.setenv("CHAINLIT_URL", PUBLIC_ORIGIN)
     monkeypatch.setattr(server, "require_login", lambda: True)

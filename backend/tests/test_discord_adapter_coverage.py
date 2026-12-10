@@ -33,6 +33,7 @@ async def test_feedback_view_records_feedback_and_reacts(method, reaction, value
     message = SimpleNamespace(edit=AsyncMock(), add_reaction=AsyncMock())
     interaction = SimpleNamespace(message=message)
     view = module.FeedbackView("step-1")
+    assert view.timeout is not None
 
     with patch.object(module, "get_data_layer", return_value=layer):
         await getattr(view, method).callback(interaction)
@@ -40,8 +41,28 @@ async def test_feedback_view_records_feedback_and_reacts(method, reaction, value
     feedback = layer.upsert_feedback.await_args.args[0]
     assert feedback.forId == "step-1"
     assert feedback.value == value
-    message.edit.assert_awaited_once_with(view=None)
+    # Intentional contract change: buttons are disabled (not removed) after
+    # the first click and the view stops, so a second click is a no-op.
+    message.edit.assert_awaited_once_with(view=view)
+    assert all(child.disabled for child in view.children)
     message.add_reaction.assert_awaited_once_with(reaction)
+
+
+@pytest.mark.asyncio
+async def test_feedback_view_second_click_is_noop():
+    module = _module()
+    layer = SimpleNamespace(upsert_feedback=AsyncMock())
+    message = SimpleNamespace(edit=AsyncMock(), add_reaction=AsyncMock())
+    interaction = SimpleNamespace(message=message)
+    view = module.FeedbackView("step-1")
+
+    with patch.object(module, "get_data_layer", return_value=layer):
+        await view.thumbs_up.callback(interaction)
+        await view.thumbs_down.callback(interaction)
+
+    assert layer.upsert_feedback.await_count == 1
+    message.edit.assert_awaited_once()
+    message.add_reaction.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -52,9 +73,10 @@ async def test_feedback_view_survives_persistence_error_and_missing_message():
 
     with patch.object(module, "get_data_layer", return_value=layer):
         await view.thumbs_down.callback(SimpleNamespace(message=None))
+        # Second click on the stopped view must not retry the upsert.
         await view.thumbs_up.callback(SimpleNamespace(message=None))
 
-    assert layer.upsert_feedback.await_count == 2
+    assert layer.upsert_feedback.await_count == 1
 
 
 @pytest.mark.asyncio

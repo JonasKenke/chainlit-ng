@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,55 +14,38 @@ from chainlit.platform_files import (
     download_platform_files,
 )
 from chainlit.session import HTTPSession
+from chainlit.url_fetch import URLFetchHTTPError, stream_url as real_stream_url
+
+stream_calls: list[dict] = []
+fake_state = {"active": 0, "peak": 0}
 
 
-class FakeResponse:
-    def __init__(self, body: bytes, client: "FakeClient", status_code=200):
-        self.body = body
-        self.client = client
-        self.status_code = status_code
+@asynccontextmanager
+async def fake_stream_url(url, *, headers=None, credential_host=None, timeout=None):
+    stream_calls.append(
+        {
+            "url": url,
+            "headers": headers,
+            "credential_host": credential_host,
+            "timeout": timeout,
+        }
+    )
+    status = statuses.get(url, 200)
+    if status != 200:
+        raise URLFetchHTTPError(status)
+    fake_state["active"] += 1
+    fake_state["peak"] = max(fake_state["peak"], fake_state["active"])
+    try:
 
-    async def __aenter__(self):
-        self.client.active += 1
-        self.client.peak = max(self.client.peak, self.client.active)
-        return self
+        async def chunks():
+            body = bodies[url]
+            for offset in range(0, len(body), 64 * 1024):
+                await asyncio.sleep(0)
+                yield body[offset : offset + 64 * 1024]
 
-    async def __aexit__(self, *_):
-        self.client.active -= 1
-
-    async def aiter_bytes(self, chunk_size=64 * 1024):
-        for offset in range(0, len(self.body), chunk_size):
-            await asyncio.sleep(0)
-            yield self.body[offset : offset + chunk_size]
-
-
-class FakeClient:
-    instances: list["FakeClient"] = []
-
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.active = 0
-        self.peak = 0
-        self.requests = []
-        type(self).instances.append(self)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_):
-        return False
-
-    def stream(self, method, url, **kwargs):
-        self.requests.append((method, url, kwargs))
-        return FakeResponse(self.client_body(url), self, self.status_code(url))
-
-    @staticmethod
-    def client_body(url):
-        return bodies[url]
-
-    @staticmethod
-    def status_code(url):
-        return statuses.get(url, 200)
+        yield chunks()
+    finally:
+        fake_state["active"] -= 1
 
 
 bodies: dict[str, bytes] = {}
@@ -71,10 +55,11 @@ statuses: dict[str, int] = {}
 @pytest_asyncio.fixture
 async def session(tmp_path, monkeypatch):
     monkeypatch.setattr("chainlit.config.FILES_DIRECTORY", tmp_path)
-    FakeClient.instances.clear()
+    stream_calls.clear()
+    fake_state.update(active=0, peak=0)
     bodies.clear()
     statuses.clear()
-    monkeypatch.setattr("chainlit.platform_files.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("chainlit.platform_files.stream_url", fake_stream_url)
     session = HTTPSession(
         id="platform-files",
         client_type="webapp",
@@ -122,7 +107,7 @@ async def test_attachment_count_is_limited_before_any_download(session, monkeypa
     with pytest.raises(ValueError, match="Too many attachments"):
         await download_platform_files(session, attachments(2))
 
-    assert FakeClient.instances == []
+    assert stream_calls == []
     assert session.files == {}
 
 
@@ -162,9 +147,8 @@ async def test_attachment_downloads_have_bounded_concurrency(session, monkeypatc
     elements = await download_platform_files(session, files)
 
     assert len(elements) == len(files)
-    assert FakeClient.instances[0].peak <= MAX_CONCURRENT_PLATFORM_DOWNLOADS
-    assert FakeClient.instances[0].kwargs["follow_redirects"] is False
-    assert FakeClient.instances[0].kwargs["trust_env"] is False
+    assert fake_state["peak"] <= MAX_CONCURRENT_PLATFORM_DOWNLOADS
+    assert all(call["timeout"] == 30.0 for call in stream_calls)
 
 
 @pytest.mark.asyncio
@@ -177,12 +161,12 @@ async def test_slack_authorization_header_is_forwarded(session, monkeypatch):
         session,
         [attachment],
         headers={"Authorization": "Bearer slack-token"},
+        credential_host="files.slack.com",
     )
 
     assert len(elements) == 1
-    assert FakeClient.instances[0].requests[0][2]["headers"] == {
-        "Authorization": "Bearer slack-token"
-    }
+    assert stream_calls[0]["headers"] == {"Authorization": "Bearer slack-token"}
+    assert stream_calls[0]["credential_host"] == "files.slack.com"
 
 
 @pytest.mark.asyncio
@@ -203,3 +187,20 @@ async def test_teams_style_mime_detection_preserves_image_elements(
     assert elements[0].type == "image"
     stored = session.files[elements[0].chainlit_key]
     assert stored["type"] == "image/png"
+
+
+@pytest.mark.asyncio
+async def test_private_attachment_url_is_skipped_without_download(session, monkeypatch):
+    configure(monkeypatch)
+    monkeypatch.delenv("CHAINLIT_URL_FETCH_ALLOW_PRIVATE", raising=False)
+    monkeypatch.setattr("chainlit.platform_files.stream_url", real_stream_url)
+    attachment = PlatformAttachment(
+        url="http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+        name="credentials.txt",
+        mime="text/plain",
+    )
+
+    elements = await download_platform_files(session, [attachment])
+
+    assert elements == []
+    assert session.files == {}

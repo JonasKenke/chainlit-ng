@@ -88,7 +88,7 @@ class FeedbackThreadLookup:
 
 
 class Pagination(BaseModel):
-    first: int = Field(ge=1)
+    first: int = Field(ge=1, le=1000)
     cursor: Optional[str] = None
 
 
@@ -812,6 +812,11 @@ class ScheduledTaskCompletion(BaseModel):
     lastThreadId: Optional[str] = None
     nextRunAt: Optional[str] = None
     enabled: Optional[bool] = None
+    # Claimed cron/timezone snapshot. When set, data layers must apply
+    # nextRunAt/enabled only if the stored values still match (None keeps
+    # the legacy unconditional behaviour for direct callers).
+    expectedCron: Optional[str] = None
+    expectedTimezone: Optional[str] = None
 
 
 class ScheduledTaskResult(BaseModel):

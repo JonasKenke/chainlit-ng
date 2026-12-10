@@ -1,4 +1,5 @@
 import { prefixAssetUrl } from '@/lib/router';
+import { getSafeElementUrl } from '@/lib/safeElementUrl';
 import {
   ChevronLeft,
   ChevronRight,
@@ -46,6 +47,7 @@ export function PDFViewer({
   persistentToolbar = false
 }: PDFViewerProps) {
   const { t } = useTranslation();
+  const safeUrl = getSafeElementUrl(url);
   const [numPages, setNumPages] = useState<number>();
   const [pageNumber, setPageNumber] = useState(Math.max(1, startPage || 1));
   const [scale, setScale] = useState(1.0);
@@ -76,7 +78,9 @@ export function PDFViewer({
   };
   const handlePrint = (e: React.MouseEvent) => {
     e.stopPropagation();
-    window.open(url, '_blank', 'noopener,noreferrer');
+    if (safeUrl) {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
   };
 
   return (
@@ -162,7 +166,7 @@ export function PDFViewer({
             })}
           >
             <a
-              href={url}
+              href={safeUrl ?? undefined}
               download
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}

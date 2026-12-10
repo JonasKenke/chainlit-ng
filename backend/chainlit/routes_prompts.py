@@ -716,6 +716,14 @@ def register(router: APIRouter) -> None:
             updated["pinnedVersion"] = target["version"]
             updated["pinnedContentHash"] = target["contentHash"]
             updated["pinnedAt"] = now
+            # Syncing new source content must not publish it to the copy's
+            # existing public link (mirrors skill update-from-source): a
+            # fresh share action is required, and the stale author label
+            # is cleared exactly as when unsharing. An unshared copy is
+            # already private, so syncing it is unchanged.
+            updated["isShared"] = False
+            if prompt.get("isShared"):
+                updated["authorLabel"] = None
             updated["updatedAt"] = now
             result = await _dl_prompt(data_layer.update_prompt(updated))  # type: ignore[arg-type]
             return JSONResponse(content=result)

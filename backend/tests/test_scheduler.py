@@ -262,7 +262,102 @@ async def test_lease_loss_stops_execution_before_hooks(task, monkeypatch, renewa
 
     assert started.is_set() is (len(renewals) > 3)
     hook.assert_not_awaited()
-    layer.complete_scheduled_task_run.assert_not_awaited()
+    # Cancellation is recorded best-effort under the claimed lease before
+    # propagating; with a real lease-CAS layer a lost lease makes this a
+    # no-op, but hooks still never run for a cancelled run.
+    layer.complete_scheduled_task_run.assert_awaited_once()
+    completion = layer.complete_scheduled_task_run.await_args.args[2]
+    assert completion.status == "cancelled"
+    assert completion.expectedCron == task["cron"]
+    assert completion.expectedTimezone == task["timezone"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_run_records_cancelled_completion(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    recorded = {}
+
+    async def complete(*args):
+        await asyncio.sleep(0)
+        recorded["completion"] = args[2]
+        return True
+
+    layer.complete_scheduled_task_run.side_effect = complete
+    started = asyncio.Event()
+
+    async def slow_message(_message):
+        started.set()
+        await asyncio.sleep(60)
+
+    hook = AsyncMock()
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
+    config.code.on_chat_start = None
+    config.code.on_message = AsyncMock(side_effect=slow_message)
+    config.code.scheduled_task_after_hooks = {
+        "notify": {"name": "notify", "default": True, "callback": hook}
+    }
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    run = asyncio.create_task(ScheduledTaskWorker(layer).run_task(task))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    finally:
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
+
+    assert run.cancelled()
+    hook.assert_not_awaited()
+    layer.complete_scheduled_task_run.assert_awaited_once()
+    completion = recorded["completion"]
+    assert completion.status == "cancelled"
+    assert completion.lastError == "Scheduled task execution was cancelled"
+    # Scheduled (non-manual) run advances so the lapsed lease cannot re-claim it.
+    assert completion.nextRunAt is not None
+    assert completion.expectedCron == task["cron"]
+    assert completion.expectedTimezone == task["timezone"]
+
+
+@pytest.mark.asyncio
+async def test_cancellation_is_not_masked_by_completion_failure(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    layer.complete_scheduled_task_run.side_effect = RuntimeError("db down")
+    started = asyncio.Event()
+
+    async def slow_message(_message):
+        started.set()
+        await asyncio.sleep(60)
+
+    old = (config.code.on_chat_start, config.code.on_message)
+    config.code.on_chat_start = None
+    config.code.on_message = AsyncMock(side_effect=slow_message)
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    run = asyncio.create_task(ScheduledTaskWorker(layer).run_task(task))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    finally:
+        config.code.on_chat_start, config.code.on_message = old
+
+    layer.complete_scheduled_task_run.assert_awaited_once()
 
 
 @pytest.mark.asyncio

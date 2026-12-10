@@ -3208,11 +3208,25 @@ class SQLAlchemyDataLayer(BaseDataLayer):
     ) -> bool:
         await self._ensure_scheduled_tasks_table()
         values = completion.model_dump()
+        # nextRunAt/enabled advance only when the stored cron/timezone still
+        # match the claimed snapshot (expectedCron set); a concurrent user
+        # edit wins. Lease release, last* fields, and manual-run clearing
+        # always apply under the lease CAS. expectedCron=None (legacy
+        # direct callers) keeps the previous unconditional COALESCE.
+        snapshot_matches = (
+            ':expectedCron IS NULL OR ("cron" = :expectedCron AND '
+            '("timezone" = :expectedTimezone OR '
+            '("timezone" IS NULL AND :expectedTimezone IS NULL)))'
+        )
         result = await self.execute_sql(
-            """
+            f"""
             UPDATE scheduled_tasks SET "lastRunAt"=:completedAt, "lastStatus"=:status,
-            "lastError"=:lastError, "lastThreadId"=:lastThreadId, "nextRunAt"=COALESCE(:nextRunAt, "nextRunAt"),
-            "enabled"=COALESCE(:enabled, "enabled"), "manualRunRequestedAt"=NULL,
+            "lastError"=:lastError, "lastThreadId"=:lastThreadId,
+            "nextRunAt"=CASE WHEN {snapshot_matches}
+                THEN COALESCE(:nextRunAt, "nextRunAt") ELSE "nextRunAt" END,
+            "enabled"=CASE WHEN {snapshot_matches}
+                THEN COALESCE(:enabled, "enabled") ELSE "enabled" END,
+            "manualRunRequestedAt"=NULL,
             "leaseId"=NULL, "leaseUntil"=NULL, "updatedAt"=:completedAt
             WHERE "id"=:id AND "leaseId"=:lease
             """,

@@ -12,9 +12,20 @@ from chainlit import config
 from chainlit.callbacks import data_layer
 from chainlit.context import ChainlitContext, context_var
 from chainlit.data.base import BaseDataLayer
+from chainlit.data.storage_clients.base import BaseStorageClient
 from chainlit.session import HTTPSession, WebsocketSession
 from chainlit.user import PersistedUser
 from chainlit.user_session import UserSession
+
+
+@pytest.fixture
+def mock_storage_client():
+    mock_client = AsyncMock(spec=BaseStorageClient)
+    mock_client.upload_file.return_value = {
+        "url": "https://example.com/test.txt",
+        "object_key": "test_user/test_element/test.txt",
+    }
+    return mock_client
 
 
 @pytest.fixture

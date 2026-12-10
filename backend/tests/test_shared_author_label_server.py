@@ -417,6 +417,75 @@ async def test_prompt_sync_and_detach_preserve_local_label(api, data_layer):
     assert stored["sourcePromptId"] is None
 
 
+async def test_shared_prompt_sync_unshares_copy_and_clears_label(api, data_layer):
+    _, client = api
+    source = await data_layer.create_prompt(
+        prompt_row("source", authorLabel="Source Author", isShared=True)
+    )
+    source_version = (await data_layer.list_prompt_versions(source["id"]))[0]["id"]
+    await data_layer.create_prompt(
+        prompt_row(
+            "copy",
+            content="Local edited body",
+            authorLabel="Local Author",
+            isShared=True,
+            sourcePromptId=source["id"],
+            pinnedVersionId=source_version,
+            pinnedContentHash=source["contentHash"],
+        )
+    )
+    assert (await client.get("/project/prompt/share/copy")).status_code == 200
+    with acting_as(api[0], OWNER):
+        synced = await client.post(
+            "/project/prompts/copy/sync",
+            json={"versionId": source_version, "confirm": True},
+        )
+    assert synced.status_code == 200
+    stored = await data_layer.get_prompt("copy")
+    assert stored["isShared"] is False
+    assert stored["authorLabel"] is None
+    assert stored["title"] == source["title"]
+    assert synced.json()["content"] == source["content"]
+    assert (await client.get("/project/prompt/share/copy")).status_code == 404
+    # A fresh share action republishes the synced copy.
+    with acting_as(api[0], OWNER):
+        reshared = await client.post(
+            "/project/prompts/copy/share", json={"isShared": True}
+        )
+    assert reshared.status_code == 200
+    assert (await client.get("/project/prompt/share/copy")).status_code == 200
+
+
+async def test_share_without_display_name_stores_generic_label(api, data_layer):
+    _, client = api
+    anonymous = PersistedUser(
+        id="no-display-id",
+        identifier="nobody@example.test",
+        createdAt="2026-01-01T00:00:00Z",
+    )
+    await data_layer.create_prompt(prompt_row("prompt-1", userId=anonymous.id))
+    await data_layer.create_skill(skill_row("skill-1", userId=anonymous.id))
+    with acting_as(api[0], anonymous):
+        shared_prompt = await client.post(
+            "/project/prompts/prompt-1/share", json={"isShared": True}
+        )
+        shared_skill = await client.post(
+            "/project/skills/skill-1/share", json={"isShared": True}
+        )
+    assert shared_prompt.status_code == 200
+    assert shared_skill.status_code == 200
+    assert shared_prompt.json()["prompt"]["authorLabel"] == "Chainlit NG user"
+    assert shared_skill.json()["skill"]["authorLabel"] == "Chainlit NG user"
+    for public_path in (
+        "/project/prompt/share/prompt-1",
+        "/project/skill/share/skill-1",
+    ):
+        public = await client.get(public_path)
+        assert public.status_code == 200
+        assert public.json()["authorLabel"] == "Chainlit NG user"
+        assert "nobody@example.test" not in public.text
+
+
 async def test_skill_source_update_and_detach_preserve_local_label(api, data_layer):
     _, client = api
     source = await data_layer.create_skill(

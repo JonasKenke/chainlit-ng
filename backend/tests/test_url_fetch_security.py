@@ -338,6 +338,64 @@ async def test_cross_origin_redirect_drops_auth_and_target_credentials(
     assert get.await_args_list[1].kwargs["headers"] is None
 
 
+async def test_stream_url_forwards_credential_only_to_pinned_host(
+    url_fetch, monkeypatch
+):
+    public_dns(monkeypatch)
+    get = AsyncMock(return_value=FakeResponse(chunks=[b"a", b"b"]))
+    monkeypatch.setattr(aiohttp.ClientSession, "get", get)
+
+    async with url_fetch.stream_url(
+        "http://public.test/file",
+        headers={"Authorization": "Bearer token", "X-Trace": "1"},
+        credential_host="public.test",
+    ) as chunks:
+        body = bytearray()
+        async for chunk in chunks:
+            body.extend(chunk)
+
+    assert bytes(body) == b"ab"
+    assert get.await_args_list[0].kwargs["headers"] == {
+        "Authorization": "Bearer token",
+        "X-Trace": "1",
+    }
+
+
+async def test_stream_url_strips_credential_for_other_hosts(url_fetch, monkeypatch):
+    public_dns(monkeypatch)
+    get = AsyncMock(return_value=FakeResponse(chunks=[b"x"]))
+    monkeypatch.setattr(aiohttp.ClientSession, "get", get)
+
+    async with url_fetch.stream_url(
+        "http://other.test/file",
+        headers={"Authorization": "Bearer token"},
+        credential_host="files.slack.com",
+    ) as chunks:
+        async for _chunk in chunks:
+            pass
+
+    assert get.await_args_list[0].kwargs["headers"] is None
+
+
+async def test_stream_url_rejects_private_address_before_request(
+    url_fetch, monkeypatch
+):
+    get = AsyncMock()
+    monkeypatch.setattr(aiohttp.ClientSession, "get", get)
+
+    async def consume():
+        async with url_fetch.stream_url(
+            "http://169.254.169.254/latest/meta-data"
+        ) as chunks:
+            async for _chunk in chunks:  # pragma: no cover
+                pass
+
+    with pytest.raises(url_fetch.URLFetchPolicyError):
+        await consume()
+
+    get.assert_not_awaited()
+
+
 async def test_oversized_chunked_body_is_rejected_without_response_read(
     url_fetch, monkeypatch
 ):

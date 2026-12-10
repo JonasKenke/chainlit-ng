@@ -49,9 +49,9 @@ from chainlit.approval import (
 )
 from chainlit.auth import (
     create_jwt as create_jwt,
+    ensure_auth_configuration,
     get_configuration as get_configuration,
     get_current_user,
-    is_oauth_enabled,
     require_login,
     resolve_current_user_optional as resolve_current_user_optional,
 )
@@ -207,35 +207,12 @@ def _cleanup_files_directory() -> None:
         shutil.rmtree(FILES_DIRECTORY)
 
 
-def _warn_if_oauth_is_misconfigured() -> None:
-    """Surface the silent fail-open when no login method is actually available.
-
-    ``require_login`` is false when an OAuth callback is registered but no
-    provider credential is configured, which turns every private route into an
-    anonymous one. Keep the legacy behavior (an operator may be configuring the
-    app incrementally) but make the state visible at startup.
-    """
-    if (
-        config.code.oauth_callback is not None
-        and not is_oauth_enabled()
-        and config.code.password_auth_callback is None
-        and config.code.header_auth_callback is None
-        and not os.environ.get("CHAINLIT_CUSTOM_AUTH")
-    ):
-        logger.warning(
-            "An OAuth callback is registered but no OAuth provider is configured. "
-            "Login is disabled and private routes are anonymous; configure a "
-            "provider (for example OAUTH_GITHUB_CLIENT_ID/SECRET) or remove the "
-            "callback."
-        )
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Context manager to handle app start and shutdown."""
     load_skills()
     otel.init()
-    _warn_if_oauth_is_misconfigured()
+    ensure_auth_configuration()
 
     if config.code.on_app_startup:
         await config.code.on_app_startup()

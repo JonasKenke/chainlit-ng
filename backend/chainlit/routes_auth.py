@@ -15,6 +15,8 @@ from starlette.datastructures import URL
 
 from chainlit.auth import decode_jwt
 from chainlit.auth.cookie import (
+    _cookie_samesite,
+    _secure_for_request,
     clear_oauth_cookies,
     get_oauth_nonce_cookie,
     set_oauth_nonce_cookie,
@@ -793,15 +795,13 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
         if not is_valid_session_id(session_id):
             raise HTTPException(status_code=400, detail="Invalid session id")
 
-        is_local = request.client and request.client.host in ["127.0.0.1", "localhost"]
-
         response.set_cookie(
             key="X-Chainlit-Session-id",
             value=session_id,
             path="/",
             httponly=True,
-            secure=not is_local,
-            samesite="lax" if is_local else "none",
+            secure=_secure_for_request(request),
+            samesite=_cookie_samesite,
         )
 
         return {"message": "Session cookie set"}

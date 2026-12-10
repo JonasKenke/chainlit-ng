@@ -3,7 +3,7 @@ import re
 import uuid
 from datetime import datetime
 from io import BytesIO
-from typing import TYPE_CHECKING, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 if TYPE_CHECKING:
     from discord.abc import MessageableChannel
@@ -27,35 +27,42 @@ from chainlit.types import Feedback
 from chainlit.user import PersistedUser, User
 from chainlit.user_session import user_session
 
+FEEDBACK_VIEW_TIMEOUT = 900
+
 
 class FeedbackView(View):
     def __init__(self, step_id: str):
-        super().__init__(timeout=None)
+        # Bounded so a view cannot be clicked (or replayed) forever; the
+        # view also stops after the first click (see _record_feedback).
+        super().__init__(timeout=FEEDBACK_VIEW_TIMEOUT)
         self.step_id = step_id
+        self._handled = False
+
+    async def _record_feedback(self, interaction, value, reaction: str):
+        if self._handled:
+            return
+        self._handled = True
+        for child in self.children:
+            if isinstance(child, Button):
+                child.disabled = True
+        self.stop()
+        if data_layer := get_data_layer():
+            try:
+                feedback = Feedback(forId=self.step_id, value=value)
+                await data_layer.upsert_feedback(feedback)
+            except Exception as e:
+                logger.error(f"Error upserting feedback: {e}")
+        if interaction.message:
+            await interaction.message.edit(view=self)
+            await interaction.message.add_reaction(reaction)
 
     @discord.ui.button(label="👎")
     async def thumbs_down(self, interaction: discord.Interaction, button: Button):
-        if data_layer := get_data_layer():
-            try:
-                feedback = Feedback(forId=self.step_id, value=0)
-                await data_layer.upsert_feedback(feedback)
-            except Exception as e:
-                logger.error(f"Error upserting feedback: {e}")
-        if interaction.message:
-            await interaction.message.edit(view=None)
-            await interaction.message.add_reaction("👎")
+        await self._record_feedback(interaction, 0, "👎")
 
     @discord.ui.button(label="👍")
     async def thumbs_up(self, interaction: discord.Interaction, button: Button):
-        if data_layer := get_data_layer():
-            try:
-                feedback = Feedback(forId=self.step_id, value=1)
-                await data_layer.upsert_feedback(feedback)
-            except Exception as e:
-                logger.error(f"Error upserting feedback: {e}")
-        if interaction.message:
-            await interaction.message.edit(view=None)
-            await interaction.message.add_reaction("👍")
+        await self._record_feedback(interaction, 1, "👍")
 
 
 class DiscordEmitter(BaseChainlitEmitter):
@@ -147,20 +154,50 @@ def init_discord_context(
 
 users_by_discord_id: Dict[int, Union[User, PersistedUser]] = {}
 
+MAX_IDENTITY_CACHE_SIZE = 1024
+
+
+def _store_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    limit = MAX_IDENTITY_CACHE_SIZE if MAX_IDENTITY_CACHE_SIZE > 0 else 1
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))
+    return user
+
+
+def _touch_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    return user
+
+
 USER_PREFIX = "discord_"
 
 
 async def get_user(discord_user: Union[discord.User, discord.Member]):
-    if discord_user.id in users_by_discord_id:
-        return users_by_discord_id[discord_user.id]
-
     metadata = {
         "name": discord_user.name,
         "id": discord_user.id,
     }
-    user = User(identifier=f"discord:{discord_user.id}", metadata=metadata)
+    expected = f"discord:{discord_user.id}"
+    cached = users_by_discord_id.get(discord_user.id)
+    if cached is not None:
+        # Binding is by immutable platform id: valid when the identifier is
+        # the modern one or the cached metadata carries this id (legacy rows
+        # keep their old identifier). A stale profile name is refreshed in
+        # place; a mismatched id falls through to full re-resolution.
+        if cached.identifier == expected or str(
+            (cached.metadata or {}).get("id")
+        ) == str(discord_user.id):
+            if cached.metadata != metadata:
+                cached.metadata = metadata
+            return _touch_cached_user(users_by_discord_id, discord_user.id, cached)
 
-    users_by_discord_id[discord_user.id] = user
+    user = User(identifier=expected, metadata=metadata)
+    resolved: Union[User, PersistedUser] = _store_cached_user(
+        users_by_discord_id, discord_user.id, user
+    )
 
     if data_layer := get_data_layer():
         try:
@@ -171,11 +208,13 @@ async def get_user(discord_user: Union[discord.User, discord.Member]):
             else:
                 persisted_user = await data_layer.create_user(user)
             if persisted_user:
-                users_by_discord_id[discord_user.id] = persisted_user
+                resolved = _store_cached_user(
+                    users_by_discord_id, discord_user.id, persisted_user
+                )
         except Exception as e:
             logger.error(f"Error creating user: {e}")
 
-    return users_by_discord_id[discord_user.id]
+    return resolved
 
 
 async def download_discord_files(

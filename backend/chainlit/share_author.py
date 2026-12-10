@@ -10,6 +10,7 @@ from chainlit.logger import logger
 from chainlit.user import User
 
 _MAX_AUTHOR_LABEL_LENGTH = 200
+_GENERIC_AUTHOR_LABEL = "Chainlit NG user"
 _EMAIL_LIKE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
@@ -27,7 +28,16 @@ def _sanitize_author_label(value: object) -> Optional[str]:
 
 
 async def resolve_shared_author_label(user: Optional[User]) -> Optional[str]:
-    """Return a safe, public label using only server-side authenticated data."""
+    """Return a safe, public label using only server-side authenticated data.
+
+    A developer callback (when registered) decides the label exactly,
+    including opting out with ``None``. Without a callback the label is
+    the first non-blank of: display name, metadata ``name``, metadata
+    ``preferred_username``, then the identifier when it is not
+    email-like. Metadata ``email`` never enters the default chain, so a
+    public share link does not expose an email address unless a
+    developer callback opts in. Otherwise a generic label is returned.
+    """
     callback = config.code.shared_author_label
     if callback is not None:
         try:
@@ -41,21 +51,17 @@ async def resolve_shared_author_label(user: Optional[User]) -> Optional[str]:
             return None
         return _sanitize_author_label(result)
 
-    if user is None:
-        return None
-
-    metadata = user.metadata if isinstance(user.metadata, dict) else {}
-    for candidate in (
-        user.display_name,
-        metadata.get("email"),
-        metadata.get("preferred_username"),
-        metadata.get("name"),
-    ):
-        label = _sanitize_author_label(candidate)
-        if label is not None:
-            return label
-
-    identifier = _sanitize_author_label(user.identifier)
-    if identifier is not None and _EMAIL_LIKE.fullmatch(identifier):
-        return identifier
-    return None
+    if user is not None:
+        metadata = user.metadata if isinstance(user.metadata, dict) else {}
+        for candidate in (
+            user.display_name,
+            metadata.get("name"),
+            metadata.get("preferred_username"),
+        ):
+            label = _sanitize_author_label(candidate)
+            if label is not None:
+                return label
+        identifier = _sanitize_author_label(user.identifier)
+        if identifier is not None and not _EMAIL_LIKE.fullmatch(identifier):
+            return identifier
+    return _GENERIC_AUTHOR_LABEL

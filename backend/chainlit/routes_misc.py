@@ -805,16 +805,20 @@ def register(public_router: APIRouter, router: APIRouter) -> None:
         if access not in (ThreadAccess.OWNER, ThreadAccess.PUBLIC, ThreadAccess.SHARED):
             raise HTTPException(status_code=404, detail="Thread not found")
 
-        # Legacy share attribution: with thread grants off the owner identity is
-        # kept (an existing contract), and stripped only when grants are active.
+        # Sharer attribution on every share link: the persisted userId
+        # never crosses to a link holder, but the owner userIdentifier
+        # is shown (chosen policy), authenticated or not and regardless
+        # of thread grants. Residual: for password-auth users whose
+        # identifier IS an email address, that identifier is visible on
+        # the share — accepted by the attribution policy. All storage
+        # keys are still stripped by the public projection.
         live_ids = await live_interaction_ids([thread])
         return _no_store(
             JSONResponse(
                 content=public_thread(
                     thread,
-                    # No-auth share links do not get owner attribution.
-                    include_owner=bool(current_user)
-                    and not _thread_grants_active(data_layer),
+                    include_owner=False,
+                    include_owner_identifier=True,
                     live_ids=live_ids,
                     strip_storage_keys=True,
                 )
