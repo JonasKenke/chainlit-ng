@@ -170,8 +170,6 @@ exclude = [
   "/chainlit/**/id_dsa",
   "/chainlit/**/id_ecdsa",
   "/chainlit/**/id_ed25519",
-  "/chainlit/sample/eval.md",
-  "/chainlit/sample/whats_new_after_2_12/**",
   "/chainlit/**/security-audit/**",
   "/chainlit/**/*.map",
   "/tests/**/.*",
@@ -231,8 +229,6 @@ exclude = [
     "/chainlit/**/id_dsa",
     "/chainlit/**/id_ecdsa",
     "/chainlit/**/id_ed25519",
-    "/chainlit/sample/eval.md",
-    "/chainlit/sample/whats_new_after_2_12/**",
     "/chainlit/**/security-audit/**",
 ]
 artifacts = [

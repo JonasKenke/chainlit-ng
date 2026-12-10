@@ -1406,16 +1406,6 @@ async def _shared_live_ids_unbounded(thread_id: str) -> set[str]:
     return live
 
 
-async def _shared_live_ids(thread_id: str) -> set[str]:
-    try:
-        return await asyncio.wait_for(
-            _shared_live_ids_unbounded(thread_id),
-            timeout=_STATE_STORE_TIMEOUT,
-        )
-    except Exception:
-        return set()
-
-
 async def live_interaction_ids(threads: Sequence[Mapping[str, Any]]) -> set[str]:
     """Ids of pending interactions whose owner worker is still alive."""
     thread_ids = {
