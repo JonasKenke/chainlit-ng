@@ -7,10 +7,9 @@ import click
 import nest_asyncio
 import uvicorn
 
-# Not sure if it is necessary to call nest_asyncio.apply() before the other imports
-nest_asyncio.apply()
-
-# ruff: noqa: E402
+# nest_asyncio is applied lazily in run_chainlit(), not at import time:
+# applying it patches asyncio.Task process-wide, which breaks
+# asyncio.current_task() (and anyio/sniffio on top of it) on Python 3.15.
 from chainlit.auth import ensure_auth_configuration
 from chainlit.cache import init_lc_cache
 from chainlit.config import (
@@ -113,6 +112,8 @@ def run_chainlit(target: str):
         await server.serve()
 
     # Run the asyncio event loop instead of uvloop to enable re entrance
+    if sys.version_info < (3, 15):
+        nest_asyncio.apply()
     asyncio.run(start())
     # uvicorn.run(app, host=host, port=port, log_level=log_level)
 
