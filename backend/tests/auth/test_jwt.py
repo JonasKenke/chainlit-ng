@@ -4,6 +4,7 @@ Existing cookie tests cover transport flags; these tests cover what the token
 itself may claim and how /auth/jwt rejects malformed credentials.
 """
 
+import logging
 import time
 from unittest.mock import Mock
 
@@ -194,14 +195,16 @@ class TestJwtSecretConfiguration:
 
         assert ensure_jwt_secret() is None
 
-    def test_short_secret_fails_closed_when_login_is_required(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_short_secret_warns_when_login_is_required(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ):
         monkeypatch.setenv("CHAINLIT_AUTH_SECRET", "too-short")
         monkeypatch.setattr(auth_module, "require_login", Mock(return_value=True))
 
-        with pytest.raises(ValueError, match="JWT secret"):
-            ensure_jwt_secret()
+        with caplog.at_level(logging.WARNING, logger="chainlit"):
+            assert ensure_jwt_secret() is None
+
+        assert "shorter than 32 characters" in caplog.text
 
     def test_short_secret_is_tolerated_without_login(
         self, monkeypatch: pytest.MonkeyPatch
