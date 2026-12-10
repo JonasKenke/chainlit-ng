@@ -415,7 +415,8 @@ describe('PromptSchedulingButton', () => {
                 name: 'channel',
                 label: 'Channel',
                 type: 'select',
-                options: ['email', 'sms']
+                options: ['email', 'sms'],
+                description: 'Where to send it'
               }
             ]
           }
@@ -435,6 +436,7 @@ describe('PromptSchedulingButton', () => {
       target: { value: 'a@b.com' }
     });
     fireEvent.click(screen.getByRole('switch', { name: 'Urgent' }));
+    expect(screen.getByText('Where to send it')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Channel'), {
       target: { value: 'sms' }
     });

@@ -19,6 +19,7 @@ from chainlit.session import WebsocketSession
 from chainlit.step import Step, step
 from chainlit.types import (
     ChatProfile,
+    HookInput,
     ScheduledTaskResult,
     Starter,
     StarterCategory,
@@ -32,7 +33,7 @@ _HOOK_INPUT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def _validate_hook_inputs_schema(
-    inputs: Optional[List[Dict[str, Any]]],
+    inputs: Optional[List[HookInput]],
 ) -> List[Dict[str, Any]]:
     """Validate and normalize an after-hook input field schema."""
     if inputs is None:
@@ -71,6 +72,11 @@ def _validate_hook_inputs_schema(
                 f"scheduled task hook input {name} options are only "
                 "valid for type select"
             )
+        description = field.get("description")
+        if description is not None and not isinstance(description, str):
+            raise ValueError(
+                f"scheduled task hook input {name} description must be a string"
+            )
         normalized.append(
             {
                 "name": name,
@@ -78,6 +84,7 @@ def _validate_hook_inputs_schema(
                 "type": field_type,
                 "required": bool(field.get("required", False)),
                 "default": field.get("default"),
+                "description": description,
                 **({"options": list(options or [])} if field_type == "select" else {}),
             }
         )
@@ -96,7 +103,7 @@ AfterScheduledTaskFunc = Union[
 def after_scheduled_task(
     name: str,
     default: bool = True,
-    inputs: Optional[List[Dict[str, Any]]] = None,
+    inputs: Optional[List[HookInput]] = None,
 ):
     """Register a named hook executed after a scheduled prompt run.
 

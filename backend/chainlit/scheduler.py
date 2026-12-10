@@ -25,12 +25,21 @@ def _resolve_hook_inputs(
     hook: Dict[str, Any], stored: Optional[Dict[str, Any]]
 ) -> Dict[str, Any]:
     """Merge schema defaults with the task's stored values for one hook."""
-    resolved: dict = {}
-    for field in hook.get("inputs") or []:
+    resolved: Dict[str, Any] = {}
+    schema = hook.get("inputs") or []
+    for field in schema:
         if field.get("default") is not None:
             resolved[field["name"]] = field["default"]
     if isinstance(stored, dict):
-        resolved.update(stored)
+        if schema:
+            # Drop stored keys the current schema no longer declares
+            # (schema evolution: renamed/removed fields on old tasks).
+            allowed = {field["name"] for field in schema}
+            resolved.update(
+                {name: value for name, value in stored.items() if name in allowed}
+            )
+        else:
+            resolved.update(stored)
     return resolved
 
 
@@ -276,6 +285,20 @@ class ScheduledTaskWorker:
                     if isinstance(stored_inputs, dict)
                     else None,
                 )
+                missing_required = [
+                    field["name"]
+                    for field in hook.get("inputs") or []
+                    if field.get("required")
+                    and hook_inputs.get(field["name"]) in (None, "")
+                ]
+                if missing_required:
+                    logger.warning(
+                        "Scheduled task hook %s is missing required inputs %s "
+                        "(stored values may predate the current schema); "
+                        "calling hook anyway",
+                        hook_name,
+                        missing_required,
+                    )
                 if hook.get("inputs") or hook_inputs:
                     await hook["callback"](result, hook_inputs)
                 else:

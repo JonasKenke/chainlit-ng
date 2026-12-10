@@ -71,15 +71,21 @@ const HookInputField = ({
   );
   if (field.type === 'boolean') {
     return (
-      <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-sm">
-          {label}
-        </label>
-        <Switch
-          id={id}
-          checked={value === true}
-          onCheckedChange={(checked) => onChange(checked)}
-        />
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={id} className="text-sm">
+            {label}
+          </label>
+          <Switch
+            id={id}
+            aria-required={field.required}
+            checked={value === true}
+            onCheckedChange={(checked) => onChange(checked)}
+          />
+        </div>
+        {field.description ? (
+          <p className="text-xs text-muted-foreground">{field.description}</p>
+        ) : null}
       </div>
     );
   }
@@ -91,11 +97,12 @@ const HookInputField = ({
       {field.type === 'select' ? (
         <select
           id={id}
+          aria-required={field.required}
           className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
           value={value === undefined ? '' : String(value)}
           onChange={(event) => onChange(event.target.value)}
         >
-          <option value="" />
+          <option value="">—</option>
           {(field.options ?? []).map((option) => (
             <option key={option} value={option}>
               {option}
@@ -120,6 +127,11 @@ const HookInputField = ({
           }
         />
       )}
+      {field.description ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {field.description}
+        </p>
+      ) : null}
     </div>
   );
 };

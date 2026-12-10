@@ -236,6 +236,10 @@ def test_after_hook_inputs_schema_validation(test_config):
         after_scheduled_task("BadSchema", inputs=[{"name": "mode", "type": "select"}])(
             _hook
         )
+    with pytest.raises(ValueError, match="description must be a string"):
+        after_scheduled_task("BadSchema", inputs=[{"name": "to", "description": 42}])(
+            _hook
+        )
     with pytest.raises(ValueError, match="only valid for type select"):
         after_scheduled_task(
             "BadSchema", inputs=[{"name": "to", "type": "text", "options": ["a"]}]
@@ -260,6 +264,7 @@ def test_after_hook_inputs_schema_validation(test_config):
             "type": "email",
             "required": True,
             "default": None,
+            "description": None,
         },
         {
             "name": "retries",
@@ -267,6 +272,7 @@ def test_after_hook_inputs_schema_validation(test_config):
             "type": "number",
             "required": False,
             "default": 3,
+            "description": None,
         },
     ]
 

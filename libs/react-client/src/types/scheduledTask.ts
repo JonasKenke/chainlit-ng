@@ -29,6 +29,7 @@ export interface IScheduledTaskHookInput {
   label: string;
   type: 'text' | 'email' | 'number' | 'boolean' | 'select';
   required?: boolean;
+  description?: string;
   default?: ScheduledHookInputValue | null;
   options?: string[];
 }

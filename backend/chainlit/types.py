@@ -747,6 +747,18 @@ class UpdateSkillFromSourceRequest(BaseModel):
     expectedLocalHash: Optional[str] = None
 
 
+class HookInput(TypedDict, total=False):
+    """One per-task input field declared by a scheduled-task after-hook."""
+
+    name: str
+    label: str
+    type: Literal["text", "email", "number", "boolean", "select"]
+    required: bool
+    default: Any
+    options: List[str]
+    description: str
+
+
 class ScheduledTaskDict(TypedDict):
     id: str
     userId: str

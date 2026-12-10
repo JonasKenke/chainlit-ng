@@ -368,3 +368,61 @@ async def test_legacy_hook_without_inputs_called_with_result_only(task, monkeypa
     hook.assert_awaited_once()
     assert len(hook.await_args.args) == 1
     assert hook.await_args.args[0].outputMessages == ["answer"]
+
+
+@pytest.mark.asyncio
+async def test_hook_inputs_filter_stale_stored_keys(task, monkeypatch):
+    layer = AsyncMock()
+    layer.get_user.return_value = PersistedUser(
+        id="user-1", identifier="one@example.com", createdAt="now"
+    )
+    layer.renew_scheduled_task_lease.return_value = True
+    layer.complete_scheduled_task_run.return_value = True
+    received = {}
+
+    async def send_output(_message):
+        await Message(content="answer").send()
+
+    async def hook(result, inputs):
+        received["inputs"] = inputs
+
+    old = (
+        config.code.on_chat_start,
+        config.code.on_message,
+        config.code.scheduled_task_after_hooks,
+    )
+    config.code.on_chat_start = AsyncMock()
+    config.code.on_message = AsyncMock(side_effect=send_output)
+    config.code.scheduled_task_after_hooks = {
+        "alert": {
+            "name": "alert",
+            "default": True,
+            "callback": hook,
+            "inputs": [
+                {
+                    "name": "to",
+                    "label": "To",
+                    "type": "email",
+                    "required": True,
+                    "default": None,
+                },
+            ],
+        }
+    }
+    monkeypatch.setattr("chainlit.message.get_data_layer", lambda: None)
+    alert_task = {
+        **task,
+        "afterHooks": ["alert"],
+        # "stale" predates the current schema (field renamed/removed later)
+        "afterHookInputs": {"alert": {"to": "a@b.com", "stale": "gone"}},
+    }
+    try:
+        await ScheduledTaskWorker(layer).run_task(alert_task)
+    finally:
+        (
+            config.code.on_chat_start,
+            config.code.on_message,
+            config.code.scheduled_task_after_hooks,
+        ) = old
+
+    assert received["inputs"] == {"to": "a@b.com"}
