@@ -170,8 +170,9 @@ async def test_slack_bot_user_id_is_cached_and_logs_failure(monkeypatch):
 async def test_slack_get_user_creates_and_caches_persisted_user(monkeypatch):
     module = _slack(monkeypatch)
     monkeypatch.setattr(module, "users_by_slack_id", {})
+    # Real persisted identifier is USER_PREFIX + email ("slack_...").
     persisted = PersistedUser(
-        id="p1", identifier="slack:u@example.com", createdAt="now", metadata={}
+        id="p1", identifier="slack_u@example.com", createdAt="now", metadata={}
     )
     client = SimpleNamespace(
         users_info=AsyncMock(
@@ -188,8 +189,64 @@ async def test_slack_get_user_creates_and_caches_persisted_user(monkeypatch):
     ):
         assert await module.get_user("U1") is persisted
         assert await module.get_user("U1") is persisted
-    client.users_info.assert_awaited_once()
+    # Intentional: the profile is re-fetched on every call so an email
+    # change rebinds the cache; DB creation still happens only once.
+    assert client.users_info.await_count == 2
     data_layer.create_user.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_slack_get_user_rebinds_on_email_change(monkeypatch):
+    module = _slack(monkeypatch)
+    monkeypatch.setattr(module, "users_by_slack_id", {})
+
+    async def create_user(user):
+        return PersistedUser(
+            id=f"p-{user.identifier}",
+            identifier=user.identifier,
+            createdAt="now",
+            metadata=user.metadata,
+        )
+
+    client = SimpleNamespace(
+        users_info=AsyncMock(
+            side_effect=[
+                {"user": {"profile": {"email": "old@example.com"}}},
+                {"user": {"profile": {"email": "new@example.com"}}},
+            ]
+        )
+    )
+    data_layer = SimpleNamespace(create_user=AsyncMock(side_effect=create_user))
+    with (
+        _slack_client(module, client),
+        patch.object(module, "get_data_layer", return_value=data_layer),
+    ):
+        first = await module.get_user("U1")
+        second = await module.get_user("U1")
+    assert first.identifier == "slack_old@example.com"
+    assert second.identifier == "slack_new@example.com"
+    assert second.id != first.id
+    assert data_layer.create_user.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_slack_identity_cache_is_bounded(monkeypatch):
+    module = _slack(monkeypatch)
+    monkeypatch.setattr(module, "users_by_slack_id", {})
+    monkeypatch.setattr(module, "MAX_IDENTITY_CACHE_SIZE", 2)
+
+    async def users_info(user):
+        return {"user": {"profile": {"email": f"{user}@example.com"}}}
+
+    client = SimpleNamespace(users_info=AsyncMock(side_effect=users_info))
+    with (
+        _slack_client(module, client),
+        patch.object(module, "get_data_layer", return_value=None),
+    ):
+        for slack_id in ("U1", "U2", "U3"):
+            await module.get_user(slack_id)
+    assert len(module.users_by_slack_id) == 2
+    assert set(module.users_by_slack_id) == {"U2", "U3"}
 
 
 @pytest.mark.asyncio
@@ -462,6 +519,7 @@ async def test_slack_feedback_actions_persist_and_update_message(
     monkeypatch, thumb, value, emoji
 ):
     module = _slack(monkeypatch)
+    monkeypatch.setattr(module, "feedback_clickers", {})
     ack = AsyncMock()
     client = SimpleNamespace(chat_update=AsyncMock())
     data_layer = SimpleNamespace(upsert_feedback=AsyncMock())
@@ -485,6 +543,37 @@ async def test_slack_feedback_actions_persist_and_update_message(
     blocks = client.chat_update.await_args.kwargs["blocks"]
     assert blocks[0] == {"type": "section"}
     assert blocks[-1]["text"]["text"] == f"{emoji} Feedback received."
+
+
+@pytest.mark.asyncio
+async def test_slack_feedback_duplicate_click_by_same_user_rejected(monkeypatch):
+    module = _slack(monkeypatch)
+    monkeypatch.setattr(module, "feedback_clickers", {})
+    client = SimpleNamespace(chat_update=AsyncMock())
+    data_layer = SimpleNamespace(upsert_feedback=AsyncMock())
+
+    def body(user_id):
+        return {
+            "actions": [{"value": "step-1"}],
+            "user": {"id": user_id},
+            "message": {
+                "thread_ts": "123.4",
+                "text": "original",
+                "blocks": [{"type": "section"}, {"type": "actions"}],
+            },
+            "channel": {"id": "C1"},
+            "container": {"message_ts": "123.5"},
+        }
+
+    context = SimpleNamespace(client=client)
+    with patch.object(module, "get_data_layer", return_value=data_layer):
+        await module.thumb_up(AsyncMock(), context, body("U1"))
+        # Same user flipping to thumbdown on the same message is a replay.
+        await module.thumb_down(AsyncMock(), context, body("U1"))
+        assert data_layer.upsert_feedback.await_count == 1
+        # A different user may still vote.
+        await module.thumb_down(AsyncMock(), context, body("U2"))
+    assert data_layer.upsert_feedback.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -626,19 +715,48 @@ async def test_teams_handle_message_records_feedback_and_removes_buttons(monkeyp
                 text=text,
                 value={"step_id": "step-1"},
                 reply_to_id="reply-1",
+                conversation=SimpleNamespace(id="conv-1"),
             ),
             update_activity=AsyncMock(),
             send_activity=AsyncMock(),
         )
-        layer = SimpleNamespace(upsert_feedback=AsyncMock())
+        layer = SimpleNamespace(
+            upsert_feedback=AsyncMock(),
+            get_thread=AsyncMock(return_value={"steps": [{"id": "step-1"}]}),
+        )
         with patch.object(module, "get_data_layer", return_value=layer):
             await module.handle_message(turn_context)
         feedback = layer.upsert_feedback.await_args.args[0]
         assert feedback.forId == "step-1"
         assert feedback.value == value
+        assert feedback.threadId == module._teams_thread_id("conv-1")
         updated = turn_context.update_activity.await_args.args[0]
         assert updated.text == emoji
         assert updated.attachments == []
+
+
+@pytest.mark.asyncio
+async def test_teams_handle_message_rejects_forged_step_id(monkeypatch):
+    module = _teams(monkeypatch)
+    turn_context = SimpleNamespace(
+        activity=SimpleNamespace(
+            type=ActivityTypes.message,
+            text="like",
+            value={"step_id": "victim-step"},
+            reply_to_id="reply-1",
+            conversation=SimpleNamespace(id="attacker-conv"),
+        ),
+        update_activity=AsyncMock(),
+        send_activity=AsyncMock(),
+    )
+    layer = SimpleNamespace(
+        upsert_feedback=AsyncMock(),
+        get_thread=AsyncMock(return_value={"steps": [{"id": "other-step"}]}),
+    )
+    with patch.object(module, "get_data_layer", return_value=layer):
+        await module.handle_message(turn_context)
+    layer.upsert_feedback.assert_not_awaited()
+    turn_context.update_activity.assert_not_awaited()
 
 
 @pytest.mark.asyncio

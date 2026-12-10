@@ -4,12 +4,12 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 import filetype
-import httpx
 
 from chainlit.config import config
 from chainlit.element import Element
 from chainlit.session import HTTPSession
 from chainlit.types import FileReference
+from chainlit.url_fetch import URLFetchError, stream_url
 
 MAX_CONCURRENT_PLATFORM_DOWNLOADS = 4
 _DEFAULT_MAX_FILES = 20
@@ -49,6 +49,7 @@ async def download_platform_files(
     attachments: Sequence[PlatformAttachment],
     *,
     headers: Optional[dict[str, str]] = None,
+    credential_host: Optional[str] = None,
 ) -> list[Element]:
     """Download platform attachments with count, byte, and concurrency caps."""
     files = list(attachments)
@@ -63,25 +64,19 @@ async def download_platform_files(
     total_bytes = 0
     persisted_refs: list[FileReference] = []
 
-    async with httpx.AsyncClient(
-        follow_redirects=False,
-        timeout=httpx.Timeout(30.0),
-        trust_env=False,
-    ) as client:
-
-        async def download(attachment: PlatformAttachment) -> Optional[Element]:
-            nonlocal total_bytes
-            if not attachment.url:
-                return None
-            async with semaphore:
-                async with client.stream(
-                    "GET", attachment.url, headers=headers
-                ) as response:
-                    if response.status_code != 200:
-                        return None
-
+    async def download(attachment: PlatformAttachment) -> Optional[Element]:
+        nonlocal total_bytes
+        if not attachment.url:
+            return None
+        async with semaphore:
+            try:
+                async with stream_url(
+                    attachment.url,
+                    headers=headers,
+                    credential_host=credential_host,
+                    timeout=30.0,
+                ) as stream:
                     mime = attachment.mime
-                    stream = response.aiter_bytes(chunk_size=64 * 1024)
                     if attachment.detect_mime:
                         prefix = bytearray()
                         async for chunk in stream:
@@ -133,18 +128,20 @@ async def download_platform_files(
                             "type": Element.infer_type_from_mime(stored["type"]),
                         }
                     )
+            except URLFetchError:
+                return None
 
-        tasks = [asyncio.create_task(download(item)) for item in files]
-        try:
-            results = await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            for reference in persisted_refs:
-                stored = session.files.pop(reference["id"], None)
-                if stored is not None:
-                    Path(stored["path"]).unlink(missing_ok=True)
-            raise
+    tasks = [asyncio.create_task(download(item)) for item in files]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for reference in persisted_refs:
+            stored = session.files.pop(reference["id"], None)
+            if stored is not None:
+                Path(stored["path"]).unlink(missing_ok=True)
+        raise
 
     return [element for element in results if element is not None]

@@ -316,6 +316,7 @@ def public_thread(
     *,
     include_settings: bool = False,
     include_owner: bool = True,
+    include_owner_identifier: bool = False,
     live_ids: Optional[Set[str]] = None,
     strip_storage_keys: bool = False,
 ) -> Optional[ThreadDict]:
@@ -326,6 +327,11 @@ def public_thread(
         include_settings: Include profile and settings for an owner's chat view.
         include_owner: Keep the owner identity. False also drops the DynamoDB
             internal keys that carry the owner's identifier.
+        include_owner_identifier: With ``include_owner=False``, keep
+            ``userIdentifier`` (never the persisted ``userId``) while still
+            stripping every storage key. This is the public-share
+            attribution opt-in; it has no effect when ``include_owner``
+            is true.
         live_ids: Pending interaction ids with a live owner. When omitted,
             liveness falls back to this process's local registry.
     """
@@ -344,7 +350,8 @@ def public_thread(
     }
     if not include_owner:
         result["userId"] = None
-        result["userIdentifier"] = None
+        if not include_owner_identifier:
+            result["userIdentifier"] = None
         for key in ("PK", "SK", "UserThreadPK", "UserThreadSK"):
             result.pop(key, None)
     if "steps" in thread:

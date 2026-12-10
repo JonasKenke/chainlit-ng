@@ -393,6 +393,30 @@ class TestSharedThreadExposure:
         assert "sk-not-for-the-client" not in response.text
         assert public_thread(stored)["metadata"] == {"is_shared": True}
 
+    def test_shared_thread_strips_owner_identity_with_grants_off(
+        self, client, data_layer, monkeypatch
+    ):
+        # Sharer attribution policy: on a share link the persisted
+        # userId never appears, but the owner userIdentifier is shown
+        # (here ALICE.identifier == "alice"). Storage keys remain absent.
+        monkeypatch.setattr(config.features, "thread_grants", False)
+        as_user(BOB)
+        stored = thread(metadata={"is_shared": True})
+        assert stored["userId"] == ALICE.id
+        assert stored["userIdentifier"] == ALICE.identifier
+        data_layer.get_thread.return_value = stored
+
+        with patch("chainlit.server.get_data_layer", return_value=data_layer):
+            response = client.get("/project/share/thread-1")
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["userId"] is None
+        assert body["userIdentifier"] == ALICE.identifier
+        assert ALICE.id not in response.text
+        for key in ("PK", "SK", "UserThreadPK", "UserThreadSK"):
+            assert key not in body
+
     def test_share_view_hides_approval_detail(self, client, data_layer):
         approval = {
             "id": "approval-1",
@@ -955,12 +979,18 @@ class TestThreadAccessRoutes:
         response = client.get("/project/share/thread-1")
 
         assert response.status_code == 200
+        # Share attribution: persisted userId stripped, owner
+        # userIdentifier shown.
         assert response.json()["userId"] is None
-        assert response.json()["userIdentifier"] is None
+        assert response.json()["userIdentifier"] == ALICE.identifier
 
-    def test_share_response_keeps_the_owner_identity_while_the_flag_is_off(
+    def test_share_response_strips_owner_identity_while_the_flag_is_off(
         self, client, data_layer, patch_layer
     ):
+        # Sharer attribution policy: the share route strips the persisted
+        # userId (and every storage key) even with thread grants off, but
+        # shows the owner userIdentifier. The legacy contract kept both
+        # userId and userIdentifier here.
         as_user(ALICE)
         stored = thread(metadata={"is_shared": True})
         stored["PK"] = "THREAD#thread-1"
@@ -973,9 +1003,13 @@ class TestThreadAccessRoutes:
 
         assert response.status_code == 200
         body = response.json()
-        assert body["userId"] == ALICE.id
+        assert body["userId"] is None
         assert body["userIdentifier"] == ALICE.identifier
-        assert body["UserThreadPK"] == f"USER#{ALICE.identifier}"
+        assert f"USER#{ALICE.identifier}" not in response.text
+        assert "UserThreadPK" not in body
+        assert "UserThreadSK" not in body
+        assert "PK" not in body
+        assert "SK" not in body
 
     @pytest.mark.parametrize(
         ("method", "path", "payload"),
@@ -1668,7 +1702,7 @@ class TestSqlThreadGrants:
         assert granted.status_code == 200, granted.text
         body = granted.json()
         assert body["userId"] is None
-        assert body["userIdentifier"] is None
+        assert body["userIdentifier"] == "alice"
         assert "chat_settings" not in body
         for key in ("PK", "SK", "UserThreadPK", "UserThreadSK"):
             assert key not in body
@@ -1838,7 +1872,7 @@ class TestDynamoThreadGrants:
             assert granted.status_code == 200, granted.text
             body = granted.json()
             assert body["userId"] is None
-            assert body["userIdentifier"] is None
+            assert body["userIdentifier"] == ALICE.identifier
             for key in ("PK", "SK", "UserThreadPK", "UserThreadSK"):
                 assert key not in body
             for public_step in body["steps"]:

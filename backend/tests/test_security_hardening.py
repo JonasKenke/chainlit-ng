@@ -802,6 +802,12 @@ def test_shared_thread_requires_login_and_share_is_safe(
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["metadata"] == {"is_shared": True}
+    # Sharer attribution policy: persisted userId is stripped on shares,
+    # but the owner userIdentifier is shown. This owner's identifier is
+    # email-shaped ("alice@example.com") — per the chosen policy it
+    # appears as userIdentifier on the share (residual, accepted).
+    assert body["userId"] is None
+    assert body["userIdentifier"] == "alice@example.com"
     element = body["elements"][0]
     assert "objectKey" not in element
     assert "PK" not in element

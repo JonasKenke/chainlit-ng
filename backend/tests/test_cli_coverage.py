@@ -78,7 +78,7 @@ def test_run_chainlit_builds_uvicorn_config_from_environment(monkeypatch):
     with (
         patch.object(module, "check_file") as check_file,
         patch.object(module, "load_module") as load_module,
-        patch.object(module, "ensure_jwt_secret") as ensure_jwt_secret,
+        patch.object(module, "ensure_auth_configuration") as ensure_auth_configuration,
         patch.object(module, "assert_app") as assert_app,
         patch.object(module, "init_markdown") as init_markdown,
         patch.object(module, "init_lc_cache") as init_lc_cache,
@@ -89,7 +89,7 @@ def test_run_chainlit_builds_uvicorn_config_from_environment(monkeypatch):
 
     check_file.assert_called_once_with("app.py")
     load_module.assert_called_once_with("app.py")
-    ensure_jwt_secret.assert_called_once()
+    ensure_auth_configuration.assert_called_once()
     assert_app.assert_called_once()
     init_markdown.assert_called_once()
     init_lc_cache.assert_called_once()

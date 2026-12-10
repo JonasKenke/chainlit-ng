@@ -133,6 +133,7 @@ class ScheduledTaskWorker:
         status = "success"
         error: Optional[str] = None
         paused = False
+        cancelled = False
         lease_lost = asyncio.Event()
         current_task = asyncio.current_task()
         if current_task is None:
@@ -237,7 +238,9 @@ class ScheduledTaskWorker:
                 await config.code.on_message(message)
             await ensure_lease()
         except asyncio.CancelledError:
-            raise
+            cancelled = True
+            status = "cancelled"
+            error = "Scheduled task execution was cancelled"
         except Exception:
             status = "failure"
             error = "Scheduled task execution failed"
@@ -272,42 +275,52 @@ class ScheduledTaskWorker:
             outputMessages=output_messages,
             error=error,
         )
-        for hook_name in task["afterHooks"]:
-            await ensure_lease()
-            hook = config.code.scheduled_task_after_hooks.get(hook_name)
-            if not hook:
-                continue
+        if not cancelled:
             try:
-                stored_inputs = task.get("afterHookInputs")
-                hook_inputs = _resolve_hook_inputs(
-                    hook,
-                    stored_inputs.get(hook_name)
-                    if isinstance(stored_inputs, dict)
-                    else None,
-                )
-                missing_required = [
-                    field["name"]
-                    for field in hook.get("inputs") or []
-                    if field.get("required")
-                    and hook_inputs.get(field["name"]) in (None, "")
-                ]
-                if missing_required:
-                    logger.warning(
-                        "Scheduled task hook %s is missing required inputs %s "
-                        "(stored values may predate the current schema); "
-                        "calling hook anyway",
-                        hook_name,
-                        missing_required,
-                    )
-                if hook.get("inputs") or hook_inputs:
-                    await hook["callback"](result, hook_inputs)
-                else:
-                    await hook["callback"](result)
-            except Exception:
-                if result.status == "success":
-                    result.status = "success_with_warnings"
-                result.error = result.error or "One or more scheduled task hooks failed"
-                logger.exception("Scheduled task hook %s failed", hook_name)
+                for hook_name in task["afterHooks"]:
+                    await ensure_lease()
+                    hook = config.code.scheduled_task_after_hooks.get(hook_name)
+                    if not hook:
+                        continue
+                    try:
+                        stored_inputs = task.get("afterHookInputs")
+                        hook_inputs = _resolve_hook_inputs(
+                            hook,
+                            stored_inputs.get(hook_name)
+                            if isinstance(stored_inputs, dict)
+                            else None,
+                        )
+                        missing_required = [
+                            field["name"]
+                            for field in hook.get("inputs") or []
+                            if field.get("required")
+                            and hook_inputs.get(field["name"]) in (None, "")
+                        ]
+                        if missing_required:
+                            logger.warning(
+                                "Scheduled task hook %s is missing required inputs %s "
+                                "(stored values may predate the current schema); "
+                                "calling hook anyway",
+                                hook_name,
+                                missing_required,
+                            )
+                        if hook.get("inputs") or hook_inputs:
+                            await hook["callback"](result, hook_inputs)
+                        else:
+                            await hook["callback"](result)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        if result.status == "success":
+                            result.status = "success_with_warnings"
+                        result.error = (
+                            result.error or "One or more scheduled task hooks failed"
+                        )
+                        logger.exception("Scheduled task hook %s failed", hook_name)
+            except asyncio.CancelledError:
+                cancelled = True
+                result.status = "cancelled"
+                result.error = "Scheduled task execution was cancelled"
 
         next_run = None
         if task["enabled"] and not task["manualRunRequestedAt"] and not paused:
@@ -322,26 +335,72 @@ class ScheduledTaskWorker:
                     .replace("+00:00", "Z")
                 )
             except ValueError:
-                result.status = "failure"
-                result.error = "Scheduled task recurrence is invalid"
-        await self.data_layer.complete_scheduled_task_run(
-            task["id"],
-            lease_id,
-            ScheduledTaskCompletion(
-                status=result.status,
-                completedAt=utc_now(),
-                lastError=result.error,
-                lastThreadId=thread_id,
-                nextRunAt=next_run,
-                enabled=False if paused else None,
-            ),
+                if not cancelled:
+                    result.status = "failure"
+                    result.error = "Scheduled task recurrence is invalid"
+        completion = ScheduledTaskCompletion(
+            status=result.status,
+            completedAt=utc_now(),
+            lastError=result.error,
+            lastThreadId=thread_id,
+            nextRunAt=next_run,
+            enabled=False if paused else None,
+            expectedCron=task["cron"],
+            expectedTimezone=task["timezone"],
         )
+
+        async def record_completion() -> None:
+            await self.data_layer.complete_scheduled_task_run(
+                task["id"], lease_id, completion
+            )
+
+        if cancelled:
+            # Best-effort terminal record under the claimed lease before the
+            # CancelledError propagates, so a lapsed lease cannot re-claim
+            # and re-execute this run. Shielded so this task's cancellation
+            # does not abort the write; failures never mask the original
+            # cancellation. With a lease-CAS layer this is a no-op when the
+            # lease was genuinely lost to another worker.
+            try:
+                await asyncio.shield(record_completion())
+            except asyncio.CancelledError:
+                logger.warning(
+                    "Recording cancellation of scheduled task %s was interrupted",
+                    task["id"],
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to record cancellation of scheduled task %s",
+                    task["id"],
+                )
+        else:
+            try:
+                await record_completion()
+            except asyncio.CancelledError:
+                # Cancelled while recording a finished run: retry shielded
+                # under the same lease. Completion is lease-CAS, so the
+                # retry is a no-op if the first attempt already landed.
+                cancelled = True
+                try:
+                    await asyncio.shield(record_completion())
+                except asyncio.CancelledError:
+                    logger.warning(
+                        "Recording scheduled task %s completion was interrupted",
+                        task["id"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to record scheduled task %s completion",
+                        task["id"],
+                    )
         if session_id:
             chat_contexts.pop(session_id, None)
             user_sessions.pop(session_id, None)
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):
             await heartbeat
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def run(self) -> None:
         while not self.stop_event.is_set():

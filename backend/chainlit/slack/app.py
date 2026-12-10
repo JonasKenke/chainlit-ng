@@ -2,7 +2,7 @@ import os
 import re
 import uuid
 from functools import partial
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import httpx
 from slack_bolt.adapter.fastapi.async_handler import AsyncSlackRequestHandler
@@ -169,6 +169,30 @@ slack_app_handler = AsyncSlackRequestHandler(slack_app)
 
 users_by_slack_id: Dict[str, Union[User, PersistedUser]] = {}
 
+MAX_IDENTITY_CACHE_SIZE = 1024
+MAX_FEEDBACK_CLICKERS = 1024
+# (step_id, channel_id, message_ts) -> slack user ids that already voted.
+# In-process only: a second vote by the same user on the same message is a
+# replay, while a different user may still vote. Buttons are removed from
+# the message after the first vote in the UI, so this is defence in depth.
+feedback_clickers: Dict[Tuple[str, str, str], Set[str]] = {}
+
+
+def _store_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    limit = MAX_IDENTITY_CACHE_SIZE if MAX_IDENTITY_CACHE_SIZE > 0 else 1
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))
+    return user
+
+
+def _touch_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    return user
+
+
 USER_PREFIX = "slack_"
 
 
@@ -210,29 +234,50 @@ async def _get_bot_profile(bot_id: str) -> dict:
 
 
 async def get_user(slack_user_id: str, is_bot: bool = False):
-    if slack_user_id in users_by_slack_id:
-        return users_by_slack_id[slack_user_id]
-
-    if is_bot:
-        slack_user_profile = await _get_bot_profile(slack_user_id)
-    else:
-        slack_user = await slack_app.client.users_info(user=slack_user_id)
-        slack_user_profile = slack_user["user"]["profile"]
+    # The identifier is derived from the profile email, so a cache hit is
+    # only valid after re-checking the current profile: if the email changed,
+    # the cached binding is stale and must be re-resolved under the new
+    # identifier (the old persisted row is left untouched).
+    cached = users_by_slack_id.get(slack_user_id)
+    try:
+        if is_bot:
+            slack_user_profile = await _get_bot_profile(slack_user_id)
+        else:
+            slack_user = await slack_app.client.users_info(user=slack_user_id)
+            slack_user_profile = slack_user["user"]["profile"]
+    except Exception:
+        if cached is not None:
+            return _touch_cached_user(users_by_slack_id, slack_user_id, cached)
+        raise
 
     user_identifier = slack_user_profile.get("email") or slack_user_id
-    user = User(identifier=USER_PREFIX + user_identifier, metadata=slack_user_profile)
+    identifier = USER_PREFIX + user_identifier
+    if cached is not None and cached.identifier == identifier:
+        if cached.metadata != slack_user_profile:
+            cached.metadata = slack_user_profile
+        return _touch_cached_user(users_by_slack_id, slack_user_id, cached)
+    if cached is not None:
+        logger.info(
+            "Slack user %s profile email changed; rebinding identity cache",
+            slack_user_id,
+        )
 
-    users_by_slack_id[slack_user_id] = user
+    user = User(identifier=identifier, metadata=slack_user_profile)
+    resolved: Union[User, PersistedUser] = _store_cached_user(
+        users_by_slack_id, slack_user_id, user
+    )
 
     if data_layer := get_data_layer():
         try:
             persisted_user = await data_layer.create_user(user)
             if persisted_user:
-                users_by_slack_id[slack_user_id] = persisted_user
+                resolved = _store_cached_user(
+                    users_by_slack_id, slack_user_id, persisted_user
+                )
         except Exception as e:
             logger.error(f"Error creating user: {e}")
 
-    return users_by_slack_id[slack_user_id]
+    return resolved
 
 
 async def fetch_message_history(
@@ -266,6 +311,7 @@ async def download_slack_files(session: HTTPSession, files, token):
         session,
         attachments,
         headers={"Authorization": f"Bearer {token}"},
+        credential_host="files.slack.com",
     )
 
 
@@ -498,15 +544,54 @@ async def handle_reaction_added(event):
         await ctx.session.delete()
 
 
-@slack_app.block_action("thumbdown")
-async def thumb_down(ack, context, body):
+def _slack_clicker_id(body: dict) -> Optional[str]:
+    user = body.get("user") if isinstance(body, dict) else None
+    if isinstance(user, dict):
+        user_id = user.get("id")
+        return str(user_id) if user_id else None
+    return str(user) if user else None
+
+
+def _claim_slack_feedback_click(body: dict, step_id: str) -> bool:
+    """Record this clicker for (step, message); False when already recorded.
+
+    A missing clicker id cannot be attributed, so it is not deduped (real
+    Slack block_action payloads always carry ``user.id``).
+    """
+    clicker = _slack_clicker_id(body)
+    if not clicker:
+        return True
+    channel_id = str((body.get("channel") or {}).get("id") or "")
+    container = body.get("container") or {}
+    message = body.get("message") or {}
+    message_ts = str(
+        container.get("message_ts")
+        or message.get("ts")
+        or message.get("thread_ts")
+        or ""
+    )
+    key = (str(step_id), channel_id, message_ts)
+    clickers = feedback_clickers.setdefault(key, set())
+    if clicker in clickers:
+        return False
+    clickers.add(clicker)
+    limit = MAX_FEEDBACK_CLICKERS if MAX_FEEDBACK_CLICKERS > 0 else 1
+    while len(feedback_clickers) > limit:
+        feedback_clickers.pop(next(iter(feedback_clickers)))
+    return True
+
+
+async def _record_slack_feedback(ack, context, body, value, emoji: str):
     await ack()
     step_id = body["actions"][0]["value"]
+    if not _claim_slack_feedback_click(body, step_id):
+        logger.info("Ignoring duplicate Slack feedback for step %s", step_id)
+        return
     thread_ts = body["message"]["thread_ts"]
     thread_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, thread_ts))
 
     if data_layer := get_data_layer():
-        feedback = Feedback(forId=step_id, value=0, threadId=thread_id)
+        feedback = Feedback(forId=step_id, value=value, threadId=thread_id)
         await data_layer.upsert_feedback(feedback)
 
     text = body["message"]["text"]
@@ -515,7 +600,7 @@ async def thumb_down(ack, context, body):
     updated_blocks.append(
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": ":thumbsdown: Feedback received."},
+            "text": {"type": "mrkdwn", "text": f"{emoji} Feedback received."},
         }
     )
     await context.client.chat_update(
@@ -524,31 +609,13 @@ async def thumb_down(ack, context, body):
         text=text,
         blocks=updated_blocks,
     )
+
+
+@slack_app.block_action("thumbdown")
+async def thumb_down(ack, context, body):
+    await _record_slack_feedback(ack, context, body, 0, ":thumbsdown:")
 
 
 @slack_app.block_action("thumbup")
 async def thumb_up(ack, context, body):
-    await ack()
-    step_id = body["actions"][0]["value"]
-    thread_ts = body["message"]["thread_ts"]
-    thread_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, thread_ts))
-
-    if data_layer := get_data_layer():
-        feedback = Feedback(forId=step_id, value=1, threadId=thread_id)
-        await data_layer.upsert_feedback(feedback)
-
-    text = body["message"]["text"]
-    blocks = body["message"]["blocks"]
-    updated_blocks = [block for block in blocks if block["type"] != "actions"]
-    updated_blocks.append(
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": ":thumbsup: Feedback received."},
-        }
-    )
-    await context.client.chat_update(
-        channel=body["channel"]["id"],
-        ts=body["container"]["message_ts"],
-        text=text,
-        blocks=updated_blocks,
-    )
+    await _record_slack_feedback(ack, context, body, 1, ":thumbsup:")

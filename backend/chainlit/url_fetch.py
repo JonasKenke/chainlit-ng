@@ -4,8 +4,9 @@ import ipaddress
 import math
 import os
 import socket
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 import aiohttp
@@ -263,19 +264,50 @@ async def _read_capped(response: aiohttp.ClientResponse, max_bytes: int) -> byte
     return bytes(body)
 
 
-async def _fetch(
+def _hop_headers(
+    headers: Optional[Mapping[str, str]],
+    target: _Target,
+    auth: Optional[str],
+    credential_host: Optional[str],
+    initial_origin: Tuple[str, str, int],
+) -> Optional[Dict[str, str]]:
+    # Caller-supplied Authorization is a credential: send it only to the
+    # credential host when one is pinned, otherwise only while the request
+    # stays on the initial origin (mirrors the URL-userinfo auth rule).
+    credential_ok = (
+        target.host.lower() == credential_host.lower()
+        if credential_host is not None
+        else target.origin == initial_origin
+    )
+    outgoing: Dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        if key.lower() == "authorization" and not credential_ok:
+            continue
+        outgoing[key] = value
+    if auth is not None:
+        outgoing["Authorization"] = auth
+    return outgoing or None
+
+
+@asynccontextmanager
+async def _stream_response(
     url: str,
-    max_bytes: int,
+    *,
     timeout: float,
     allow_private: bool,
     allow_userinfo: bool,
-    resolver: _PinnedResolver,
-) -> bytes:
+    headers: Optional[Mapping[str, str]],
+    credential_host: Optional[str],
+    apply_total_timeout: bool,
+) -> AsyncIterator[aiohttp.ClientResponse]:
+    """Open a policy-validated 200 response; the caller consumes and closes it."""
     target = _parse_target(url, allow_userinfo)
+    initial_origin = target.origin
     auth = target.auth
     redirects = 0
+    resolver = _PinnedResolver()
     client_timeout = aiohttp.ClientTimeout(
-        total=timeout,
+        total=timeout if apply_total_timeout else None,
         connect=timeout,
         sock_read=timeout,
     )
@@ -296,15 +328,27 @@ async def _fetch(
             )
             resolver.set_addresses(target.host, target.port, addresses)
 
-            response = await session.get(
-                target.url,
-                headers={"Authorization": auth} if auth is not None else None,
-                allow_redirects=False,
-            )
-            async with response:
-                if response.status == 200:
-                    return await _read_capped(response, max_bytes)
+            try:
+                response = await session.get(
+                    target.url,
+                    headers=_hop_headers(
+                        headers, target, auth, credential_host, initial_origin
+                    ),
+                    allow_redirects=False,
+                )
+            except TimeoutError:
+                # aiohttp timeout errors subclass both TimeoutError and
+                # ClientError; keep them typed so callers can map them to
+                # URLFetchTimeoutError instead of a generic failure.
+                raise
+            except (aiohttp.ClientError, OSError, ValueError):
+                raise URLFetchError("URL fetch failed") from None
+            if response.status == 200:
+                async with response:
+                    yield response
+                return
 
+            async with response:
                 if response.status in _REDIRECT_STATUSES:
                     if redirects >= _MAX_REDIRECTS:
                         raise URLFetchError("URL fetch exceeded the redirect limit")
@@ -327,13 +371,41 @@ async def _fetch(
                 raise URLFetchHTTPError(response.status)
 
 
+async def _fetch(
+    url: str,
+    max_bytes: int,
+    timeout: float,
+    allow_private: bool,
+    allow_userinfo: bool,
+    headers: Optional[Mapping[str, str]] = None,
+    credential_host: Optional[str] = None,
+) -> bytes:
+    async with _stream_response(
+        url,
+        timeout=timeout,
+        allow_private=allow_private,
+        allow_userinfo=allow_userinfo,
+        headers=headers,
+        credential_host=credential_host,
+        apply_total_timeout=True,
+    ) as response:
+        return await _read_capped(response, max_bytes)
+
+
 async def fetch_url_bytes(
     url: str,
     *,
     max_bytes: Optional[int] = None,
     timeout: Optional[float] = None,
+    headers: Optional[Mapping[str, str]] = None,
+    credential_host: Optional[str] = None,
 ) -> bytes:
-    """Fetch an HTTP(S) URL with SSRF, redirect, timeout, and size policies."""
+    """Fetch an HTTP(S) URL with SSRF, redirect, timeout, and size policies.
+
+    Caller-supplied headers are sent on every hop, except ``Authorization``,
+    which is only sent to ``credential_host`` when one is given (otherwise
+    only while the request stays on the initial origin).
+    """
 
     timeout_value = (
         _environment_timeout() if timeout is None else _timeout_value(timeout)
@@ -341,7 +413,6 @@ async def fetch_url_bytes(
     max_bytes_value = _max_bytes_value(max_bytes)
     allow_private = _env_true("CHAINLIT_URL_FETCH_ALLOW_PRIVATE")
     allow_userinfo = _env_true("CHAINLIT_URL_FETCH_ALLOW_USERINFO")
-    resolver = _PinnedResolver()
 
     try:
         return await asyncio.wait_for(
@@ -351,7 +422,8 @@ async def fetch_url_bytes(
                 timeout_value,
                 allow_private,
                 allow_userinfo,
-                resolver,
+                headers=headers,
+                credential_host=credential_host,
             ),
             timeout=timeout_value,
         )
@@ -361,3 +433,34 @@ async def fetch_url_bytes(
         raise URLFetchTimeoutError("URL fetch exceeded its timeout") from None
     except (aiohttp.ClientError, OSError, ValueError):
         raise URLFetchError("URL fetch failed") from None
+
+
+@asynccontextmanager
+async def stream_url(
+    url: str,
+    *,
+    timeout: Optional[float] = None,
+    headers: Optional[Mapping[str, str]] = None,
+    credential_host: Optional[str] = None,
+) -> AsyncIterator[AsyncIterator[bytes]]:
+    """Stream an HTTP(S) URL body under the same SSRF policy as fetch_url_bytes.
+
+    Yields an async iterator of body chunks. Connect and sock-read timeouts
+    apply, but no total-body timeout or byte cap: callers streaming to
+    storage must enforce their own caps while consuming the iterator.
+    Raises URLFetchError (or a subclass) when the URL is rejected or the
+    request fails before the body starts streaming.
+    """
+    timeout_value = (
+        _environment_timeout() if timeout is None else _timeout_value(timeout)
+    )
+    async with _stream_response(
+        url,
+        timeout=timeout_value,
+        allow_private=_env_true("CHAINLIT_URL_FETCH_ALLOW_PRIVATE"),
+        allow_userinfo=_env_true("CHAINLIT_URL_FETCH_ALLOW_USERINFO"),
+        headers=headers,
+        credential_host=credential_host,
+        apply_total_timeout=False,
+    ) as response:
+        yield response.content.iter_chunked(_READ_CHUNK_SIZE)

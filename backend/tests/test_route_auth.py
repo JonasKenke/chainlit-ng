@@ -6,7 +6,6 @@ forgets ``UserParam`` cannot expose data. Public routes are only the ones on
 anonymous route is a deliberate test change.
 """
 
-import logging
 from typing import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,10 +13,9 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from chainlit.auth import create_jwt, get_current_user
+from chainlit.auth import create_jwt, ensure_auth_configuration, get_current_user
 from chainlit.config import config
 from chainlit.server import (
-    _warn_if_oauth_is_misconfigured,
     app,
     public_router,
     router,
@@ -254,7 +252,7 @@ def test_no_auth_mode_keeps_the_anonymous_prompt_gallery(monkeypatch):
     data_layer.list_prompts.assert_awaited_once_with("anonymous")
 
 
-def test_oauth_callback_without_a_provider_warns(monkeypatch, caplog):
+def _oauth_misconfigured(monkeypatch):
     async def oauth_callback(*args, **kwargs):
         return None
 
@@ -262,25 +260,34 @@ def test_oauth_callback_without_a_provider_warns(monkeypatch, caplog):
     monkeypatch.setattr(config.code, "password_auth_callback", None)
     monkeypatch.setattr(config.code, "header_auth_callback", None)
     monkeypatch.delenv("CHAINLIT_CUSTOM_AUTH", raising=False)
-    monkeypatch.setattr("chainlit.server.is_oauth_enabled", lambda: False)
-
-    with caplog.at_level(logging.WARNING, logger="chainlit"):
-        _warn_if_oauth_is_misconfigured()
-
-    assert "no OAuth provider is configured" in caplog.text
+    monkeypatch.delenv("CHAINLIT_ALLOW_ANONYMOUS", raising=False)
+    monkeypatch.delenv("CHAINLIT_AUTH_SECRET", raising=False)
+    monkeypatch.setattr("chainlit.auth.is_oauth_enabled", lambda: False)
 
 
-def test_oauth_warning_is_silent_when_password_auth_is_configured(monkeypatch, caplog):
-    async def oauth_callback(*args, **kwargs):
-        return None
+def test_oauth_callback_without_a_provider_fails_closed_at_startup(monkeypatch):
+    _oauth_misconfigured(monkeypatch)
+
+    with pytest.raises(ValueError, match="no OAuth provider is configured"):
+        ensure_auth_configuration()
+
+
+def test_oauth_misconfiguration_is_allowed_with_explicit_opt_in(monkeypatch):
+    _oauth_misconfigured(monkeypatch)
+    monkeypatch.setenv("CHAINLIT_ALLOW_ANONYMOUS", "1")
+
+    assert ensure_auth_configuration() is None
+
+
+def test_oauth_misconfiguration_is_silent_when_password_auth_is_configured(
+    monkeypatch,
+):
+    _oauth_misconfigured(monkeypatch)
 
     async def password_auth(username, password):
         return None
 
-    monkeypatch.setattr(config.code, "oauth_callback", oauth_callback)
     monkeypatch.setattr(config.code, "password_auth_callback", password_auth)
+    monkeypatch.setenv("CHAINLIT_AUTH_SECRET", SECRET)
 
-    with caplog.at_level(logging.WARNING, logger="chainlit"):
-        _warn_if_oauth_is_misconfigured()
-
-    assert "no OAuth provider is configured" not in caplog.text
+    assert ensure_auth_configuration() is None

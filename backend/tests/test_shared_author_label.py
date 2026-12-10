@@ -81,32 +81,56 @@ async def test_default_prefers_display_name():
     assert await resolve_shared_author_label(user) == "Ada Lovelace"
 
 
-async def test_default_falls_back_to_metadata_email():
+async def test_default_ignores_metadata_email_and_falls_through_to_identifier():
+    # Contract change (sharer attribution restored): metadata "email"
+    # never enters the default chain — only a developer
+    # shared_author_label callback may opt in to an email label. The
+    # non-email identifier is the attribution fallback instead.
     user = User(identifier="opaque-id", metadata={"email": "ada@example.com"})
 
-    assert await resolve_shared_author_label(user) == "ada@example.com"
+    label = await resolve_shared_author_label(user)
+    assert label == "opaque-id"
+    assert "ada@example.com" not in (label or "")
 
 
-@pytest.mark.parametrize("key", ["preferred_username", "name"])
-async def test_default_falls_back_to_metadata_name(key: str):
-    user = User(identifier="opaque-id", metadata={key: "ada"})
+async def test_default_metadata_email_with_email_like_identifier_uses_generic():
+    user = User(identifier="ada@example.com", metadata={"email": "ada@example.com"})
 
-    assert await resolve_shared_author_label(user) == "ada"
+    assert await resolve_shared_author_label(user) == "Chainlit NG user"
 
 
-async def test_default_falls_back_to_email_like_identifier():
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("name", "Ada Lovelace"), ("preferred_username", "ada")],
+)
+async def test_default_falls_back_to_metadata_name(key: str, value: str):
+    user = User(identifier="opaque-id", metadata={key: value})
+
+    assert await resolve_shared_author_label(user) == value
+
+
+async def test_default_prefers_name_over_preferred_username_and_identifier():
+    user = User(
+        identifier="opaque-id",
+        metadata={"name": "Ada Lovelace", "preferred_username": "ada"},
+    )
+
+    assert await resolve_shared_author_label(user) == "Ada Lovelace"
+
+
+async def test_default_without_display_name_uses_generic_label_not_identifier():
     user = User(identifier="ada@example.com")
 
-    assert await resolve_shared_author_label(user) == "ada@example.com"
+    assert await resolve_shared_author_label(user) == "Chainlit NG user"
 
 
 @pytest.mark.parametrize("identifier", ["opaque-id", "ada@", "@example.com"])
-async def test_default_omits_non_email_identifier(identifier: str):
-    assert await resolve_shared_author_label(User(identifier=identifier)) is None
+async def test_default_uses_non_email_identifier(identifier: str):
+    assert await resolve_shared_author_label(User(identifier=identifier)) == identifier
 
 
-async def test_default_omits_label_without_user():
-    assert await resolve_shared_author_label(None) is None
+async def test_default_uses_generic_label_without_user():
+    assert await resolve_shared_author_label(None) == "Chainlit NG user"
 
 
 async def test_default_skips_blank_candidates():
@@ -116,7 +140,31 @@ async def test_default_skips_blank_candidates():
         metadata={"email": "", "preferred_username": "\t", "name": None},
     )
 
-    assert await resolve_shared_author_label(user) is None
+    assert await resolve_shared_author_label(user) == "opaque-id"
+
+
+async def test_default_all_blank_with_email_like_identifier_uses_generic():
+    user = User(
+        identifier="ada@example.com",
+        display_name=" \n ",
+        metadata={"name": " ", "preferred_username": "\t"},
+    )
+
+    assert await resolve_shared_author_label(user) == "Chainlit NG user"
+
+
+async def test_default_label_never_exposes_metadata_email():
+    user = User(
+        identifier="ada@example.com",
+        metadata={
+            "email": "ada@example.com",
+            "name": "Ada Lovelace",
+        },
+    )
+
+    label = await resolve_shared_author_label(user)
+    assert label == "Ada Lovelace"
+    assert "ada@example.com" not in (label or "")
 
 
 async def test_sync_callback_overrides_default(author_config: ChainlitConfig):

@@ -101,14 +101,14 @@ def test_mount_chainlit_installs_path_middleware(monkeypatch):
         patch("chainlit.server.app.add_middleware") as add_middleware,
         patch("chainlit.utils.check_file") as check_file_mock,
         patch("chainlit.config.load_module") as load_module,
-        patch("chainlit.utils.ensure_jwt_secret") as ensure_jwt_secret,
+        patch("chainlit.utils.ensure_auth_configuration") as ensure_auth_configuration,
         patch.object(parent, "mount") as mount,
     ):
         mount_chainlit(parent, "app.py", "/ng")
 
     check_file_mock.assert_called_once_with("app.py")
     load_module.assert_called_once_with("app.py")
-    ensure_jwt_secret.assert_called_once()
+    ensure_auth_configuration.assert_called_once()
     mount.assert_called_once()
     assert mount.call_args.args[0] == "/ng"
     middleware = add_middleware.call_args.args[0]
@@ -157,7 +157,7 @@ def test_mount_chainlit_uses_parent_root_path(monkeypatch):
         patch("chainlit.server.app.add_middleware"),
         patch("chainlit.utils.check_file"),
         patch("chainlit.config.load_module"),
-        patch("chainlit.utils.ensure_jwt_secret"),
+        patch("chainlit.utils.ensure_auth_configuration"),
         patch.object(parent, "mount"),
     ):
         mount_chainlit(parent, "app.py", "/ng")

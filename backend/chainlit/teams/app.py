@@ -2,8 +2,8 @@ import base64
 import mimetypes
 import os
 import uuid
-from datetime import datetime
-from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Union
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union
 
 if TYPE_CHECKING:
     from botbuilder.core import TurnContext
@@ -145,22 +145,50 @@ def init_teams_context(
 
 users_by_teams_id: Dict[str, Union[User, PersistedUser]] = {}
 
+MAX_IDENTITY_CACHE_SIZE = 1024
+
+
+def _store_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    limit = MAX_IDENTITY_CACHE_SIZE if MAX_IDENTITY_CACHE_SIZE > 0 else 1
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)))
+    return user
+
+
+def _touch_cached_user(cache: Dict[Any, Any], key: Any, user: Any) -> Any:
+    cache.pop(key, None)
+    cache[key] = user
+    return user
+
+
 USER_PREFIX = "teams_"
 
 
 async def get_user(teams_user: ChannelAccount):
-    if teams_user.id in users_by_teams_id:
-        return users_by_teams_id[teams_user.id]
-
     metadata = {
         "name": teams_user.name,
         "id": teams_user.id,
     }
     tenant_id = os.environ.get("TEAMS_APP_TENANT_ID")
     subject = f"{tenant_id}:{teams_user.id}" if tenant_id else str(teams_user.id)
-    user = User(identifier=f"teams:{subject}", metadata=metadata)
+    expected = f"teams:{subject}"
+    cached = users_by_teams_id.get(teams_user.id)
+    if cached is not None:
+        metadata_id_matches = str((cached.metadata or {}).get("id")) == str(
+            teams_user.id
+        )
+        is_modern = cached.identifier.startswith("teams:")
+        if cached.identifier == expected or (metadata_id_matches and not is_modern):
+            if cached.metadata != metadata:
+                cached.metadata = metadata
+            return _touch_cached_user(users_by_teams_id, teams_user.id, cached)
 
-    users_by_teams_id[teams_user.id] = user
+    user = User(identifier=expected, metadata=metadata)
+    resolved: Union[User, PersistedUser] = _store_cached_user(
+        users_by_teams_id, teams_user.id, user
+    )
 
     if data_layer := get_data_layer():
         try:
@@ -171,11 +199,13 @@ async def get_user(teams_user: ChannelAccount):
             else:
                 persisted_user = await data_layer.create_user(user)
             if persisted_user:
-                users_by_teams_id[teams_user.id] = persisted_user
+                resolved = _store_cached_user(
+                    users_by_teams_id, teams_user.id, persisted_user
+                )
         except Exception as e:
             logger.error(f"Error creating user: {e}")
 
-    return users_by_teams_id[teams_user.id]
+    return resolved
 
 
 async def download_teams_files(
@@ -201,19 +231,71 @@ def clean_content(activity: Activity):
     return activity.text.strip()
 
 
+def _teams_thread_id(conversation_id: Any, day_offset: int = 0) -> str:
+    today = datetime.today()
+    day = today + timedelta(days=day_offset) if day_offset else today
+    return str(
+        uuid.uuid5(
+            uuid.NAMESPACE_DNS,
+            str(conversation_id) + day.strftime("%Y-%m-%d"),
+        )
+    )
+
+
+async def _validated_feedback_thread_id(
+    data_layer: Any, conversation_id: Any, step_id: Any
+) -> Optional[str]:
+    """Return the thread id feedback may bind to, or None to reject.
+
+    The step must belong to a thread derived from this conversation
+    (today or yesterday, for a click just after midnight). Layers with
+    ``get_step`` are checked directly; others fall back to loading the
+    candidate threads. Layers with neither can only be bound, not
+    validated, so the computed thread id is returned.
+    """
+    if not step_id or conversation_id is None:
+        return None
+    candidates = [
+        _teams_thread_id(conversation_id),
+        _teams_thread_id(conversation_id, -1),
+    ]
+    get_step = getattr(data_layer, "get_step", None)
+    if callable(get_step):
+        try:
+            step = await get_step(step_id)
+        except Exception as e:
+            logger.error(f"Error validating Teams feedback step: {e}")
+            return None
+        if step is None:
+            return None
+        step_thread = (
+            step.get("threadId")
+            if isinstance(step, dict)
+            else getattr(step, "threadId", None)
+        )
+        return step_thread if step_thread in candidates else None
+    get_thread = getattr(data_layer, "get_thread", None)
+    if not callable(get_thread):
+        return candidates[0]
+    for candidate in candidates:
+        try:
+            thread = await get_thread(candidate)
+        except Exception as e:
+            logger.error(f"Error validating Teams feedback thread: {e}")
+            return None
+        steps = thread.get("steps") if isinstance(thread, dict) else None
+        if isinstance(steps, list) and any(
+            isinstance(s, dict) and s.get("id") == step_id for s in steps
+        ):
+            return candidate
+    return None
+
+
 async def process_teams_message(
     turn_context: TurnContext,
     thread_name: str,
 ):
-    thread_id = str(
-        uuid.uuid5(
-            uuid.NAMESPACE_DNS,
-            str(
-                turn_context.activity.conversation.id
-                + datetime.today().strftime("%Y-%m-%d")
-            ),
-        )
-    )
+    thread_id = _teams_thread_id(turn_context.activity.conversation.id)
     await guard_pending_approval(thread_id)
     async with queued_thread_execution(thread_id):
         await _process_teams_message_locked(turn_context, thread_id, thread_name)
@@ -290,10 +372,30 @@ async def handle_message(turn_context: TurnContext):
             feedback_value: Literal[0, 1] = (
                 0 if turn_context.activity.text == "dislike" else 1
             )
-            step_id = turn_context.activity.value.get("step_id")
+            value = turn_context.activity.value
+            step_id = value.get("step_id") if isinstance(value, dict) else None
             if data_layer := get_data_layer():
+                if not step_id:
+                    logger.warning("Rejecting Teams feedback without a step_id")
+                    return
+                conversation = getattr(turn_context.activity, "conversation", None)
+                validated_thread_id = await _validated_feedback_thread_id(
+                    data_layer,
+                    getattr(conversation, "id", None),
+                    step_id,
+                )
+                if validated_thread_id is None:
+                    logger.warning(
+                        "Rejecting Teams feedback for step %s outside this conversation",
+                        step_id,
+                    )
+                    return
                 await data_layer.upsert_feedback(
-                    Feedback(forId=step_id, value=feedback_value)
+                    Feedback(
+                        forId=step_id,
+                        value=feedback_value,
+                        threadId=validated_thread_id,
+                    )
                 )
             updated_text = "👍" if turn_context.activity.text == "like" else "👎"
             # Update the existing message to remove the buttons

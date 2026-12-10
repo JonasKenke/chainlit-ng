@@ -287,30 +287,78 @@ class TestStoreCaps:
         assert await scopes[second].get_client_info() is None
         assert len(store) == mcp_oauth.MAX_ENTRIES_PER_USER - 1
 
-    async def test_total_cap_evicts_global_lru_on_write(self, store):
-        per_user = mcp_oauth.MAX_ENTRIES_PER_USER
-        users = mcp_oauth.MAX_ENTRIES_TOTAL // per_user
-        oldest_scope = None
-        newest_scope = None
-        for user_index in range(users):
-            for entry_index in range(per_user):
-                key = f"https://mcp{entry_index}.example.com/mcp"
-                scope = store.scoped(f"user-{user_index}", key)
-                await scope.set_client_info(
-                    make_client_info(f"client-{user_index}-{entry_index}")
-                )
-                if user_index == 0 and entry_index == 0:
-                    oldest_scope = scope
-                newest_scope = scope
+    async def test_global_cap_evicts_same_user_lru_first(self, store, monkeypatch):
+        monkeypatch.setattr(mcp_oauth, "MAX_ENTRIES_TOTAL", 4)
+        monkeypatch.setattr(mcp_oauth, "MAX_ENTRIES_PER_USER", 3)
+        alice = {}
+        for index in range(3):
+            key = f"https://alice{index}.example.com/mcp"
+            alice[key] = store.scoped("alice", key)
+            await alice[key].set_tokens(make_tokens(f"alice-{index}"))
+        bob = {}
+        for index in range(3):
+            key = f"https://bob{index}.example.com/mcp"
+            bob[key] = store.scoped("bob", key)
+            await bob[key].set_tokens(make_tokens(f"bob-{index}"))
 
-        assert len(store) == mcp_oauth.MAX_ENTRIES_TOTAL
-        extra = store.scoped("user-extra", "https://extra.example.com/mcp")
-        await extra.set_client_info(make_client_info("client-extra"))
+        assert len(store) == 4
+        for index, scope in enumerate(alice.values()):
+            assert (await scope.get_tokens()).access_token == f"alice-{index}"
+        assert await bob["https://bob0.example.com/mcp"].get_tokens() is None
+        assert await bob["https://bob1.example.com/mcp"].get_tokens() is None
+        assert (
+            await bob["https://bob2.example.com/mcp"].get_tokens()
+        ).access_token == "bob-2"
 
-        assert len(store) == mcp_oauth.MAX_ENTRIES_TOTAL
-        assert await oldest_scope.get_client_info() is None
-        assert await newest_scope.get_client_info() is not None
-        assert await extra.get_client_info() is not None
+    async def test_global_cap_filled_by_foreign_users_refuses_new_entry(
+        self, store, monkeypatch
+    ):
+        monkeypatch.setattr(mcp_oauth, "MAX_ENTRIES_TOTAL", 3)
+        alice = store.scoped("alice", "https://alice.example.com/mcp")
+        alice_other = store.scoped("alice", "https://other.example.com/mcp")
+        carol = store.scoped("carol", "https://carol.example.com/mcp")
+        await alice.set_tokens(make_tokens("alice"))
+        await alice_other.set_tokens(make_tokens("alice-other"))
+        await carol.set_tokens(make_tokens("carol"))
+        assert len(store) == 3
+
+        dave = store.scoped("dave", "https://dave.example.com/mcp")
+        with pytest.raises(mcp_oauth.McpOAuthError):
+            await dave.set_tokens(make_tokens("dave"))
+        with pytest.raises(mcp_oauth.McpOAuthError):
+            await dave.set_client_info(make_client_info("dave-client"))
+
+        assert len(store) == 3
+        assert await dave.get_tokens() is None
+        assert await dave.get_client_info() is None
+        assert (await alice.get_tokens()).access_token == "alice"
+        assert (await alice_other.get_tokens()).access_token == "alice-other"
+        assert (await carol.get_tokens()).access_token == "carol"
+
+        # Updating an existing entry needs no new slot, even when full.
+        await alice.set_tokens(make_tokens("alice-updated"))
+        assert (await alice.get_tokens()).access_token == "alice-updated"
+        assert len(store) == 3
+
+    async def test_per_user_cap_evicts_own_lru_on_write(self, store, monkeypatch):
+        monkeypatch.setattr(mcp_oauth, "MAX_ENTRIES_PER_USER", 2)
+        scopes = {}
+        for index in range(2):
+            key = f"https://mcp{index}.example.com/mcp"
+            scopes[key] = store.scoped("alice", key)
+            await scopes[key].set_tokens(make_tokens(f"token-{index}"))
+
+        oldest = "https://mcp0.example.com/mcp"
+        second = "https://mcp1.example.com/mcp"
+        await scopes[oldest].get_tokens()
+
+        newest = store.scoped("alice", "https://mcp2.example.com/mcp")
+        await newest.set_tokens(make_tokens("token-2"))
+
+        assert (await scopes[oldest].get_tokens()).access_token == "token-0"
+        assert await scopes[second].get_tokens() is None
+        assert (await newest.get_tokens()).access_token == "token-2"
+        assert len(store) == 2
 
     async def test_client_info_only_entry_expires(self, store, monkeypatch):
         monkeypatch.setattr(mcp_oauth, "_CLIENT_INFO_TTL", 0.05)

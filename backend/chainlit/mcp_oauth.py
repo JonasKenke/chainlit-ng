@@ -99,7 +99,9 @@ logger = logging.getLogger(__name__)
 # Per-user entry cap. Enforced when a new flow starts (and on a new-entry write
 # as a backstop), evicting that user's least recently used entry.
 MAX_ENTRIES_PER_USER = 20
-# Store-wide entry cap, enforced on every write by evicting the global LRU.
+# Store-wide entry cap. A new entry that would exceed it evicts the writing
+# user's own least recently used entry; it never evicts another user's entry,
+# and is refused when the remaining entries are all foreign.
 MAX_ENTRIES_TOTAL = 500
 # How long an entry that holds only a dynamic client registration survives.
 _CLIENT_INFO_TTL = 3600.0
@@ -524,9 +526,11 @@ class McpOAuthTokenStore:
     """Process-wide, in-memory store for per-user MCP OAuth credentials.
 
     Entries are reached through :meth:`scoped`, which fixes the ``(user,
-    server)`` pair for the SDK. The entry cap and the client-info-only TTL are
-    enforced here; eviction order is least recently used, where reads and writes
-    both count as use.
+    server)`` pair for the SDK. The entry caps and the client-info-only TTL
+    are enforced here; eviction order is least recently used, where reads and
+    writes both count as use. Eviction only ever drops the writing user's own
+    entries: a new entry that cannot fit without evicting another user's is
+    refused with :class:`McpOAuthError` instead.
     """
 
     def __init__(self) -> None:
@@ -651,30 +655,46 @@ class McpOAuthTokenStore:
         entry = self._peek(user_identifier, server_key)
         if entry is None:
             self._evict_user_lru(user_identifier)
+            self._ensure_capacity_for_new_entry(user_identifier)
             entry = _Entry()
             self._entries[key] = entry
-            self._touch(entry)
-            self._evict_global_lru()
-        else:
-            self._touch(entry)
+        self._touch(entry)
         return entry
+
+    def _evict_user_lru_entry(self, user_identifier: str) -> bool:
+        candidates = [
+            (key, entry)
+            for key, entry in self._entries.items()
+            if key[0] == user_identifier
+        ]
+        if not candidates:
+            return False
+        key, _ = min(candidates, key=lambda item: item[1].last_used)
+        del self._entries[key]
+        return True
 
     def _evict_user_lru(self, user_identifier: str) -> None:
         while True:
-            candidates = [
-                (key, entry)
-                for key, entry in self._entries.items()
-                if key[0] == user_identifier
-            ]
-            if len(candidates) < MAX_ENTRIES_PER_USER:
+            count = sum(1 for key in self._entries if key[0] == user_identifier)
+            if count < MAX_ENTRIES_PER_USER:
                 return
-            key, _ = min(candidates, key=lambda item: item[1].last_used)
-            del self._entries[key]
+            if not self._evict_user_lru_entry(user_identifier):
+                return
 
-    def _evict_global_lru(self) -> None:
-        while len(self._entries) > MAX_ENTRIES_TOTAL:
-            key, _ = min(self._entries.items(), key=lambda item: item[1].last_used)
-            del self._entries[key]
+    def _ensure_capacity_for_new_entry(self, user_identifier: str) -> None:
+        own_count = sum(1 for key in self._entries if key[0] == user_identifier)
+        foreign_count = len(self._entries) - own_count
+        if foreign_count >= MAX_ENTRIES_TOTAL:
+            raise McpOAuthError(
+                "The MCP OAuth store is full; refusing to evict another "
+                "user's entry to store a new one."
+            )
+        while len(self._entries) >= MAX_ENTRIES_TOTAL:
+            if not self._evict_user_lru_entry(user_identifier):  # pragma: no cover
+                raise McpOAuthError(
+                    "The MCP OAuth store is full; refusing to evict another "
+                    "user's entry to store a new one."
+                )
 
     @staticmethod
     def _is_expired(entry: _Entry, now: float) -> bool:

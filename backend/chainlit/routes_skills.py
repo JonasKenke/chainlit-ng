@@ -186,7 +186,17 @@ async def _skill_versions(
 async def _skill_review_hash(
     data_layer: BaseDataLayer, skill: PromptDict
 ) -> Optional[str]:
-    """Return the current version fingerprint used by the enable review gate."""
+    """Return the current version fingerprint used by the enable review gate.
+
+    Accepted residual (pass-2 finding #3): this is an anti-stale/race
+    guard, NOT an authorization proof that a human reviewed the body
+    within an authenticated session. The enable branch compares the
+    client-submitted ``reviewedContentHash`` against this fingerprint,
+    but the same fingerprint is exposed to any session holder (e.g.
+    ``contentHash`` via ``GET /project/skills/{id}/versions``), so a
+    match proves only that the client knows the current hash. Proof
+    of human review would require a server-minted single-use token.
+    """
     if skill.get("reviewHash"):
         return skill["reviewHash"]
     if _supports_skill_versions(data_layer):
@@ -430,6 +440,8 @@ async def update_user_skill(
                         "content_changed",
                         "Review the current skill version before enabling it",
                     )
+                # Anti-stale guard only (pass-2 #3) — see
+                # _skill_review_hash: not proof of human review.
                 submitted_hash = payload.reviewedContentHash
                 if submitted_hash is not None:
                     if submitted_hash != expected_hash:

@@ -83,4 +83,39 @@ describe('raw Markdown HTML style sanitizer', () => {
     expect(container.querySelector('a')?.getAttribute('href')).toBe('#safe');
     expect(container.querySelector('svg')?.textContent).toContain('click');
   });
+
+  it('removes javascript: URLs in SVG xlink:href', () => {
+    const { container } = renderRaw(
+      '<svg><a xlink:href="javascript:window.__auditXss=1"><text>click</text></a></svg>'
+    );
+
+    const anchor = container.querySelector('svg a');
+    expect(anchor?.getAttribute('xlink:href')).toBeNull();
+    expect(anchor?.getAttribute('href')).toBeNull();
+    expect(container.querySelector('svg')?.textContent).toContain('click');
+  });
+
+  it('strips overlay positioning from style attributes', () => {
+    const { container } = renderRaw(
+      '<p style="position:fixed;inset:0;z-index:99999;background:#fff">safe</p>'
+    );
+
+    const style =
+      container.querySelector('[role="article"]')?.getAttribute('style') ?? '';
+    expect(style).not.toContain('fixed');
+    expect(style).not.toContain('inset');
+    expect(style).not.toContain('z-index');
+    expect(style).toContain('background:');
+  });
+
+  it('strips url() references from style attributes but keeps inert styles', () => {
+    const { container } = renderRaw(
+      '<p style="background-image:url(https://attacker.invalid/x.png);color:red">safe</p>'
+    );
+
+    const style =
+      container.querySelector('[role="article"]')?.getAttribute('style') ?? '';
+    expect(style).not.toContain('attacker.invalid');
+    expect(style).toContain('color: red');
+  });
 });

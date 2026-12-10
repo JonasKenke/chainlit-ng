@@ -607,3 +607,52 @@ def test_public_thread_strips_the_dynamo_owner_keys():
         assert key not in result
     assert "USER#" not in json.dumps(result)
     assert "alice@example.com" not in json.dumps(result)
+
+
+def test_public_thread_share_keeps_identifier_but_strips_user_id_and_storage_keys():
+    # Chosen share policy: userIdentifier is shown for attribution, the
+    # persisted userId and every storage key are still stripped. For a
+    # password-auth owner whose identifier IS an email address, that
+    # email-shaped identifier therefore appears on the share.
+    thread = {
+        "id": "thread-1",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "name": "chat",
+        "userId": "user-1",
+        "userIdentifier": "alice@example.com",
+        "PK": "THREAD#thread-1",
+        "SK": "THREAD",
+        "UserThreadPK": "USER#alice@example.com",
+        "UserThreadSK": "THREAD#thread-1",
+        "metadata": {"is_shared": True},
+        "steps": [{"id": "step-1", "PK": "THREAD#thread-1", "SK": "STEP#step-1"}],
+        "elements": [
+            {
+                "id": "element-1",
+                "objectKey": "alice/thread-1/private",
+                "PK": "THREAD#thread-1",
+                "SK": "ELEMENT#element-1",
+            }
+        ],
+    }
+
+    result = public_thread(
+        thread,
+        include_owner=False,
+        include_owner_identifier=True,
+        strip_storage_keys=True,
+    )
+
+    assert result["userId"] is None
+    assert result["userIdentifier"] == "alice@example.com"
+    for key in ("PK", "SK", "UserThreadPK", "UserThreadSK"):
+        assert key not in result
+    assert "USER#" not in json.dumps(result)
+    assert "user-1" not in json.dumps(result)
+    assert "PK" not in result["steps"][0]
+    assert "SK" not in result["steps"][0]
+    for key in ("PK", "SK", "objectKey"):
+        assert key not in result["elements"][0]
+    # The stored row is untouched.
+    assert thread["userId"] == "user-1"
+    assert thread["userIdentifier"] == "alice@example.com"
